@@ -1,0 +1,17 @@
+import { useEffect, useState } from 'react';
+type T = { id: number; text: string; kind: 'info' | 'error' };
+let items: T[] = []; let seq = 0; const subs = new Set<() => void>();
+export function toast(text: string, kind: T['kind'] = 'info') {
+  const t = { id: ++seq, text, kind }; items = [...items, t]; subs.forEach((s) => s());
+  setTimeout(() => { items = items.filter((x) => x.id !== t.id); subs.forEach((s) => s()); }, 4000);
+}
+export const toastError = (e: unknown) => { console.warn('[nexora]', (e as any)?.message); toast((e as any)?.message ?? 'Bir hata oluştu', 'error'); };
+export function Toaster() {
+  const [, f] = useState(0);
+  useEffect(() => { const s = () => f((x) => x + 1); subs.add(s); return () => { subs.delete(s); }; }, []);
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex flex-col items-center gap-2 px-4" aria-live="polite">
+      {items.map((t) => <div key={t.id} className={`pointer-events-auto rounded-lg px-4 py-2.5 text-sm shadow-2xl ${t.kind === 'error' ? 'bg-danger text-night' : 'bg-card text-ink border border-line'}`}>{t.text}</div>)}
+    </div>
+  );
+}

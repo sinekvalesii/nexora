@@ -1,1 +1,155 @@
-# nexora
+# NEXORA
+
+**Uçtan uca şifreli, açık kaynak web mesajlaşma platformu.** WhatsApp Web kadar sade bir arayüz, Signal Protocol tabanlı şifreleme ve sıfır lisans/barındırma maliyeti hedefiyle geliştirildi.
+
+> Nexora bağımsız bir güvenlik denetiminden geçmemiştir ve Signal ile eşdeğer olduğunu iddia etmez. Neyin korunduğu ve bilinen sınırlamalar için **[SECURITY.md](SECURITY.md)** dosyasını okuyun.
+
+## Özellikler
+
+**Mesajlaşma**
+- Birebir ve grup sohbetleri, WebSocket ile gerçek zamanlı iletim
+- Gönderildi ✓ / iletildi ✓✓ / okundu (mavi ✓✓) bilgileri, yazıyor göstergesi, çevrimiçi / son görülme
+- Yanıtlama, iletme, düzenleme (15 dk), herkesten silme (48 saat), benden silme, emoji tepkileri
+- Fotoğraf (EXIF temizlenir), video, sesli mesaj, belge gönderimi ve önizleme — hepsi cihazda şifrelenir
+- Sohbet ve mesaj içi arama (yerel, şifre çözülmüş veride), arşivleme, sabitleme, sessize alma, taslaklar
+- Engelleme ve bildirme, tarayıcı bildirimleri (önizleme isteğe bağlı), profil fotoğrafı ve "hakkında"
+- Çevrimdışı giden kutusu: bağlantı gelince otomatik gönderim
+
+**Güvenlik**
+- Signal Protocol: X3DH + Double Ratchet (ileri gizlilik), 160 bayt dolgu
+- Güvenlik numarası (60 hane) ve QR ile doğrulama; anahtar değişikliği uyarısı; doğrulanmış kişide onaysız gönderim engeli
+- QR ile cihaz eşleştirme (en fazla 6 cihaz), bağlı cihazları görme ve kaldırma
+- İki aşamalı doğrulama (TOTP), Argon2id parolalar, hesap kilitleme, hız sınırı
+- Argon2id + AES-256-GCM ile şifreli yerel kasa, otomatik kilitleme, gizlilik perdesi
+- Kaybolan mesajlar (5 dk – 90 gün), şifreli yedek dışa/içe aktarma
+- Katı CSP, CSRF belirteci + `SameSite=Strict` çerez, parametreli SQL, loglarda içerik yok
+
+**Arayüz**
+- NEXORA markalı koyu, yüksek kontrastlı, mobil öncelikli tasarım; mobil, tablet ve masaüstü
+- Sanal listeleme, kod bölme, tembel yükleme, PWA (kurulabilir, çevrimdışı uygulama kabuğu)
+
+## Mimari
+
+```
+Tarayıcı (React + TS)                              Sunucu (Node 22 + Fastify)        PostgreSQL
+┌─────────────────────────────┐   HTTPS + WSS     ┌──────────────────────────┐     ┌───────────────┐
+│ Arayüz                      │◄────────────────►│ Kimlik doğrulama (Argon2id│────►│ users, devices│
+│ Motor (fan-out, senkron)    │  yalnızca şifreli │ TOTP, oturum, CSRF)      │     │ prekeys       │
+│ Signal Protocol (X3DH/DR)   │  zarflar ve       │ Ön anahtar dağıtımı      │     │ envelopes     │
+│ AES-GCM medya şifreleme     │  şifreli bloblar  │ Zarf rölesi + WebSocket  │     │ media (şifreli│
+│ Şifreli kasa (IndexedDB)    │                   │ Şifreli medya deposu     │     │  blob)        │
+└─────────────────────────────┘                   └──────────────────────────┘     └───────────────┘
+```
+
+- **Tek origin:** Sunucu derlenmiş istemciyi de sunar. Böylece çerezler `SameSite=Strict` kalır, CORS gerekmez ve tek bir ücretsiz servis yeterli olur.
+- **Çoklu cihaz (Sesame benzeri):** Hesabın tek kimlik anahtarı vardır; her cihazın kendi kayıt kimliği ve ön anahtarları bulunur. Gönderici her mesajı alıcının ve kendisinin diğer cihazlarının her biri için ayrı şifreler. Sunucu eksik/fazla cihazı `409`, eskimiş oturumu `410` ile bildirir.
+- **Gruplar:** Grup adı ve üyeliği yalnızca üyelerin cihazlarında tutulur; sunucu grupların varlığını bilmez.
+- **Gerçek zamanlı dağıtım:** Tek örnekte bellek içi; birden çok örnekte `PUBSUB=postgres` ile PostgreSQL `LISTEN/NOTIFY` (ek servis gerekmez).
+
+### Dizinler
+
+```
+server/   Fastify API, WebSocket, şema ve testler (node:test)
+web/      React istemcisi
+  src/crypto/   vault (şifreli kasa), signal-store, protocol, media, provision, backup
+  src/core/     engine (mesajlaşma motoru), account (kayıt/giriş/eşleştirme)
+  src/ui/       ekranlar ve bileşenler
+  test/         gerçek sunucu + PostgreSQL ile uçtan uca şifreleme testleri (vitest)
+tools/    Playwright tarayıcı duman testi
+```
+
+## Yerelde çalıştırma
+
+Gereksinimler: **Node.js 22+**, **PostgreSQL 14+**.
+
+```bash
+git clone https://github.com/sinekvalesii/nexora.git
+cd nexora
+npm run install:all
+
+# Veritabanı
+createdb nexora            # veya: psql -c "CREATE DATABASE nexora"
+cp .env.example .env       # DATABASE_URL'i düzenleyin
+
+# Geliştirme (iki terminal)
+npm run dev:server         # http://localhost:8080 (API + WebSocket)
+npm run dev:web            # http://localhost:5173 (Vite, /v1 isteklerini sunucuya yönlendirir)
+```
+
+> Geliştirmede `ORIGIN=http://localhost:5173` ayarlayın (istemci Vite üzerinden açıldığı için).
+
+Üretim derlemesi:
+
+```bash
+npm run build
+DATABASE_URL=... ORIGIN=http://localhost:8080 npm start   # istemci + API aynı adreste
+```
+
+Sunucu açılışta şemayı otomatik oluşturur/günceller.
+
+### Ortam değişkenleri
+
+| Değişken | Zorunlu | Açıklama |
+|---|---|---|
+| `DATABASE_URL` | evet | PostgreSQL bağlantısı (Neon için *direct* bağlantı) |
+| `ORIGIN` | evet | Uygulamanın tam adresi, ör. `https://nexora.onrender.com`. `https://` ise `Secure` çerez + HSTS açılır |
+| `PORT` | hayır | Varsayılan `8080` |
+| `TRUST_PROXY` | hayır | Ters vekil arkasında `true` |
+| `PUBSUB` | hayır | `memory` (tek örnek, varsayılan) veya `postgres` |
+| `MEDIA_QUOTA_MB` | hayır | Kullanıcı başına şifreli medya kotası, varsayılan 100 |
+| `MEDIA_TTL_DAYS` | hayır | Medyanın sunucuda tutulma süresi, varsayılan 30 |
+| `LOG_LEVEL` | hayır | `info`, `warn`… (gövdeler hiçbir seviyede loglanmaz) |
+
+Gizli bilgileri kaynak koduna yazmayın; `.env` dosyası `.gitignore` içindedir.
+
+## Ücretsiz dağıtım (0 TL)
+
+Önerilen kombinasyon kredi kartı gerektirmez:
+
+| Bileşen | Servis | Ücretsiz plan (Aralık 2026 itibarıyla) |
+|---|---|---|
+| Uygulama (API + istemci + WebSocket) | **Render** Free Web Service | Çalışma alanı başına ayda 750 saat; 15 dk trafik yoksa uyur, ilk istekte ~1 dk'da uyanır; WebSocket mesajları da servisi uyanık tutar |
+| Veritabanı + şifreli medya | **Neon** Free | Proje başına 1 GB depolama, ayda 100 CU-saat işlem, 5 GB dış trafik; 5 dk boşta kalınca uyur |
+| Kaynak kod / CI | **GitHub** + Actions | Herkese açık depolarda ücretsiz |
+
+Render'ın kendi ücretsiz Postgres'i 30 gün sonra silindiği için veritabanı Neon'da tutulur. Planlar değişebilir; dağıtımdan önce sağlayıcıların fiyat sayfalarını kontrol edin.
+
+**Adımlar**
+
+1. [neon.com](https://neon.com) üzerinde ücretsiz proje açın, **Connection string → Direct connection** adresini kopyalayın (`?sslmode=require` ile).
+2. [render.com](https://render.com) → **New → Blueprint** → bu depoyu seçin. `render.yaml` servisi otomatik tanımlar.
+3. Ortam değişkenlerine `DATABASE_URL` (Neon adresi) ve `ORIGIN` (ör. `https://nexora.onrender.com`) girin.
+4. Dağıtım bitince adrese gidin. `/v1/health` `{"ok":true}` dönmelidir.
+
+**Ücretsiz katmanın gerçekleri:** Uygulama 15 dk kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürebilir. Neon'da 100 CU-saat, en küçük işlem boyutunda (0,25 CU) yaklaşık 400 aktif saat eder; sürekli kullanımda ay sonunda sınır dolabilir. Medya kotası bu yüzden `render.yaml` içinde 50 MB'tır.
+
+**Alternatif — kendi sunucunuz:** Elinizdeki bir bilgisayar veya Raspberry Pi üzerinde:
+
+```bash
+POSTGRES_PASSWORD=guclu-bir-parola ORIGIN=https://alan-adiniz docker compose up -d
+```
+
+HTTPS için önüne ücretsiz **Caddy** (otomatik Let's Encrypt) veya **Cloudflare Tunnel** koyun ve `TRUST_PROXY=true` ayarlayın.
+
+**Cloudflare Pages hakkında:** İstemci statik olarak Pages'e konabilir; ancak `*.pages.dev` ile `*.onrender.com` farklı siteler olduğundan `SameSite=Strict` çerezler çalışmaz. Pages kullanmak istiyorsanız ikisini aynı alan adının alt alan adlarına bağlayın (ör. `app.ornek.com` + `api.ornek.com`). Önerilen yol tek origin'dir.
+
+## Testler
+
+```bash
+# PostgreSQL'de test veritabanı: nexora_test (TEST_DATABASE_URL ile değiştirilebilir)
+npm test
+```
+
+- **Sunucu (16 test):** kayıt/giriş, çerez bayrakları, kaba kuvvet kilidi, CSRF/Origin, yetkilendirme, SQL enjeksiyonu, CSP/XSS başlıkları ve SVG reddi, ön anahtar tüketimi, cihaz uyuşmazlığı (409/410), WebSocket kimlik doğrulama ve başkasının zarfını silememe, engelleme, TOTP, QR eşleştirme ve cihaz kaldırma, medya erişimi, **loglara şifreli içerik/parola/belirteç sızmaması**, parola değişikliği.
+- **İstemci (15 test):** gerçek sunucu + gerçek Signal Protocol istemcileriyle: **sunucunun hiçbir tablosunda düz metin bulunmaması**, X3DH ön anahtar mesajı, iletildi/okundu, yanıt/düzenleme/silme/tepki, sahte düzenlemenin reddi, şifreli medya ve değiştirilmiş blobun reddi, çoklu cihaz eşleştirme ve senkronizasyon, grup yetkileri, kaybolan mesajlar, kimlik değişikliği uyarısı ve doğrulanmış kişide gönderim engeli, şifreli yedek, şifreli kasa; güvenlik numarasının referans libsignal uygulamasıyla birebir aynı olması.
+- **Tarayıcı duman testi:** `tools/ui-smoke.mjs` iki tarayıcıda kayıt, mesaj, dosya, fotoğraf, tepki, güvenlik numarası, kilit/açma, grup ve QR koduyla cihaz eşleştirmeyi uçtan uca dener.
+
+CI (`.github/workflows/ci.yml`) her push'ta tip denetimi, iki pub/sub modunda sunucu testleri, istemci testleri, derleme ve `npm audit` çalıştırır.
+
+## Lisans
+
+GPL-3.0 — şifreleme kütüphanesi `@privacyresearch/libsignal-protocol-typescript` GPL-3.0 lisanslıdır. Ayrıntılar: [LICENSE](LICENSE).
+
+---
+
+Geliştirici: **selcukyus**

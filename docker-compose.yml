@@ -1,0 +1,24 @@
+# Kendi sunucunuzda ücretsiz çalıştırma: docker compose up -d
+# Üretimde önüne HTTPS sağlayan bir ters vekil (Caddy, Cloudflare Tunnel vb.) koyun ve ORIGIN'i https:// yapın.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nexora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD ayarlanmalı}
+      POSTGRES_DB: nexora
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U nexora"], interval: 5s, retries: 10 }
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://nexora:${POSTGRES_PASSWORD}@db:5432/nexora
+      ORIGIN: ${ORIGIN:-http://localhost:8080}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      PUBSUB: memory
+    ports: ["8080:8080"]
+volumes:
+  dbdata:

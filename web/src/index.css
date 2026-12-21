@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@theme {
+  --color-night: #0B1120;
+  --color-panel: #111827;
+  --color-card: #1F2937;
+  --color-line: #243042;
+  --color-accent: #22C55E;
+  --color-accent-strong: #16A34A;
+  --color-ink: #F9FAFB;
+  --color-muted: #9CA3AF;
+  --color-danger: #F87171;
+  --color-warn: #FBBF24;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-night text-ink font-sans antialiased; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+* { scrollbar-width: thin; scrollbar-color: #243042 transparent; }
+::selection { background: rgb(34 197 94 / 0.35); }
+
+@utility focus-ring { @apply outline-none focus-visible:ring-2 focus-visible:ring-accent/70; }
+@utility btn { @apply focus-ring inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none; }
+@utility btn-primary { @apply btn bg-accent text-night hover:bg-accent-strong; }
+@utility btn-ghost { @apply btn bg-transparent text-ink hover:bg-card; }
+@utility btn-danger { @apply btn bg-danger/15 text-danger hover:bg-danger/25; }
+@utility icon-btn { @apply focus-ring inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-card hover:text-ink transition-colors; }
+@utility input { @apply focus-ring w-full rounded-lg border border-line bg-panel px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-accent/60; }
+@utility label { @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted; }
+@utility card { @apply rounded-xl border border-line bg-panel; }
+@utility row-btn { @apply focus-ring flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-card/60 transition-colors; }
+.shield { filter: blur(14px); }
+@utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+@utility chat-bg { background-color: #0B1120; background-image: radial-gradient(rgb(255 255 255 / 0.025) 1px, transparent 1px); background-size: 22px 22px; }
+.shield-on #root { filter: blur(14px); }

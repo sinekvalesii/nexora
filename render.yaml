@@ -1,0 +1,23 @@
+# Render Blueprint — ücretsiz web servisi. Veritabanı için Neon Free (kredi kartı gerektirmez) kullanılır,
+# çünkü Render'ın ücretsiz Postgres'i 30 gün sonra silinir.
+services:
+  - type: web
+    name: nexora
+    runtime: node
+    plan: free
+    buildCommand: npm ci --prefix server --include=dev && npm ci --prefix web --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false          # Neon "direct connection" adresini panelden girin
+      - key: ORIGIN
+        sync: false          # ör. https://nexora.onrender.com
+      - key: TRUST_PROXY
+        value: "true"
+      - key: PUBSUB
+        value: memory
+      - key: MEDIA_QUOTA_MB
+        value: "50"

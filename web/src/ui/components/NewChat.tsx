@@ -1,0 +1,63 @@
+import { FormEvent, useState } from 'react';
+import { useEngine } from '../useEngine';
+import type { ConvId } from '../../core/types';
+import { ErrorText, Modal } from './Modal';
+import { Avatar } from './Avatar';
+import { IcClose } from './icons';
+
+export function NewChat({ onClose, onOpen }: { onClose: () => void; onOpen: (id: ConvId) => void }) {
+  const e = useEngine();
+  const [u, setU] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault(); setErr(''); setBusy(true);
+    try { onOpen(await e.startDirect(u)); } catch (x: any) { setErr(x.status === 404 ? 'Bu kullanıcı adıyla kimse bulunamadı' : x.message); } finally { setBusy(false); }
+  };
+  const recent = [...e.contacts.values()].filter((c) => !c.blocked).sort((a, b) => a.displayName.localeCompare(b.displayName, 'tr')).slice(0, 50);
+  return (
+    <Modal title="Yeni sohbet" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <label className="label" htmlFor="nc-u">Kullanıcı adı</label>
+        <div className="flex gap-2"><input id="nc-u" className="input" placeholder="@kullanici" value={u} onChange={(x) => setU(x.target.value)} required autoCapitalize="none" autoCorrect="off" />
+          <button className="btn-primary" disabled={busy}>Başlat</button></div>
+        <p className="text-xs text-muted">Gizliliğiniz için kullanıcı dizini yoktur; kişiyi tam kullanıcı adıyla bulursunuz.</p>
+        <ErrorText>{err}</ErrorText>
+      </form>
+      {recent.length > 0 && <div className="-mx-5 mt-5 border-t border-line pt-3">
+        <p className="label px-5">Kişiler</p>
+        {recent.map((c) => <button key={c.userId} className="row-btn" onClick={() => void e.startDirect(c.username).then(onOpen)}>
+          <Avatar name={c.displayName} userId={c.userId} hasAvatar={c.hasAvatar} size={40} version={c.updated} />
+          <div className="min-w-0"><div className="truncate text-sm font-medium">{c.displayName}</div><div className="truncate text-xs text-muted">@{c.username}</div></div></button>)}
+      </div>}
+    </Modal>
+  );
+}
+
+export function NewGroup({ onClose, onOpen }: { onClose: () => void; onOpen: (id: ConvId) => void }) {
+  const e = useEngine();
+  const [name, setName] = useState(''); const [member, setMember] = useState(''); const [members, setMembers] = useState<string[]>([]);
+  const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const add = async () => {
+    const m = member.trim().replace(/^@/, '').toLowerCase(); if (!m || members.includes(m)) return;
+    setErr('');
+    try { await e.api.get(`/v1/users/by-username/${encodeURIComponent(m)}`); setMembers([...members, m]); setMember(''); } catch { setErr(`@${m} bulunamadı`); }
+  };
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault(); if (!members.length) return setErr('En az bir üye ekleyin');
+    setBusy(true); setErr('');
+    try { onOpen(await e.createGroup(name, members)); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Yeni grup" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div><label className="label" htmlFor="g-n">Grup adı</label><input id="g-n" className="input" required maxLength={64} value={name} onChange={(x) => setName(x.target.value)} /></div>
+        <div><label className="label" htmlFor="g-m">Üye ekle</label>
+          <div className="flex gap-2"><input id="g-m" className="input" placeholder="@kullanici" value={member} onChange={(x) => setMember(x.target.value)} onKeyDown={(x) => { if (x.key === 'Enter') { x.preventDefault(); void add(); } }} autoCapitalize="none" />
+            <button type="button" className="btn-ghost border border-line" onClick={() => void add()}>Ekle</button></div></div>
+        {members.length > 0 && <div className="flex flex-wrap gap-2">{members.map((m) => <span key={m} className="inline-flex items-center gap-1 rounded-full bg-card py-1 pl-3 pr-1 text-sm">@{m}<button type="button" className="rounded-full p-1 text-muted hover:text-ink" aria-label={`${m} kaldır`} onClick={() => setMembers(members.filter((x) => x !== m))}><IcClose size={14} /></button></span>)}</div>}
+        <p className="text-xs text-muted">Grup bilgileri (ad, üyeler) yalnızca üyelerin cihazlarında tutulur ve uçtan uca şifreli iletilir; sunucu grubu bilmez.</p>
+        <ErrorText>{err}</ErrorText>
+        <button className="btn-primary w-full" disabled={busy}>{busy ? 'Oluşturuluyor…' : 'Grubu oluştur'}</button>
+      </form>
+    </Modal>
+  );
+}

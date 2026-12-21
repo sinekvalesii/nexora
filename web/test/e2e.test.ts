@@ -1,0 +1,240 @@
+// Uçtan uca şifreleme testi: gerçek sunucu + gerçek PostgreSQL + gerçek Signal Protocol istemcileri.
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import WS from 'ws';
+import { buildApp } from '../../server/src/app';
+import { createPool, migrate } from '../../server/src/db';
+import { Api, Transport } from '../src/lib/api';
+import { vaultConfig } from '../src/crypto/vault';
+import * as A from '../src/core/account';
+import type { Engine } from '../src/core/engine';
+import { createBackup, readBackup } from '../src/crypto/backup';
+
+const ORIGIN = 'http://localhost:5173';
+const DB = process.env.TEST_DATABASE_URL ?? 'postgres://nexora:nexora_dev@localhost:5432/nexora_test';
+let app: any, db: any, base = '';
+const engines: Engine[] = [];
+
+function transport(): Transport {
+  let cookie = '';
+  return {
+    base,
+    fetch: async (url, init: any = {}) => {
+      const headers = { ...(init.headers ?? {}), origin: ORIGIN, ...(cookie ? { cookie } : {}) };
+      const res = await fetch(url, { ...init, headers });
+      const sc = res.headers.getSetCookie?.() ?? [];
+      for (const c of sc) if (c.startsWith('nx=')) cookie = c.split(';')[0];
+      return res;
+    },
+    openSocket: (url) => new WS(url, { headers: { origin: ORIGIN, cookie } }) as unknown as WebSocket,
+  };
+}
+const waitFor = async (fn: () => boolean | Promise<boolean>, ms = 15000) => {
+  const t = Date.now();
+  while (!(await fn())) { if (Date.now() - t > ms) throw new Error('zaman aşımı'); await new Promise((r) => setTimeout(r, 50)); }
+};
+let n = 0;
+const uname = (p: string) => `${p}${Date.now().toString(36)}${n++}`;
+
+async function newUser(name: string) {
+  vaultConfig.dbName = `test-${name}-${n++}`;
+  const api = new Api(transport());
+  const u = uname(name);
+  const e = await A.register(api, { username: u, displayName: name, password: 'test-parolasi-123' });
+  await e.start(); engines.push(e);
+  return { e, api, username: u };
+}
+async function allRowsText(): Promise<string> {
+  const parts: string[] = [];
+  for (const t of ['users', 'devices', 'prekeys', 'envelopes', 'media', 'provisioning', 'reports']) {
+    const { rows } = await db.query(`SELECT * FROM ${t}`);
+    parts.push(JSON.stringify(rows, (_k, v) => (v?.type === 'Buffer' ? Buffer.from(v.data).toString('latin1') : v)));
+  }
+  return parts.join('\n');
+}
+
+beforeAll(async () => {
+  db = createPool(DB);
+  await db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
+  await migrate(db);
+  app = await buildApp({ databaseUrl: DB, origin: ORIGIN, cookieSecure: false, logLevel: 'warn', rateLimitMax: 100000, authRateMax: 100000 }, db);
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  base = `http://127.0.0.1:${app.server.address().port}`;
+});
+afterAll(async () => { engines.forEach((e) => e.stop()); await new Promise((r) => setTimeout(r, 500)); await app.close(); await new Promise((r) => setTimeout(r, 300)); await db.end(); });
+
+describe('Nexora E2EE', () => {
+  let alice: Awaited<ReturnType<typeof newUser>>, bob: Awaited<ReturnType<typeof newUser>>, carol: Awaited<ReturnType<typeof newUser>>;
+  let convAB = '';
+
+  it('kayıt ve ilk mesaj: sunucu düz metni hiçbir tabloda görmez', async () => {
+    alice = await newUser('alice'); bob = await newUser('bob'); carol = await newUser('carol');
+    await waitFor(() => alice.e.connection === 'online' && bob.e.connection === 'online');
+    bob.e.stop(); // mesaj sunucuda kuyrukta beklesin
+    convAB = await alice.e.startDirect(bob.username);
+    const secret = 'GIZLI-MESAJ-merhaba-bob-🔐';
+    await alice.e.sendMessage(convAB, { text: secret });
+    const dump = await allRowsText();
+    expect(dump).not.toContain('GIZLI-MESAJ');
+    expect(dump).not.toContain(Buffer.from('GIZLI-MESAJ').toString('base64').slice(0, 12));
+    const { rows } = await db.query('SELECT type FROM envelopes');
+    expect(rows.some((r: any) => r.type === 3)).toBe(true); // PreKeyWhisperMessage (X3DH)
+
+    await bob.e.start();
+    const convBA = `d:${alice.e.account.userId}`;
+    await waitFor(async () => (await bob.e.loadMessages(convBA)).some((m) => m.text === secret));
+    await waitFor(async () => (await db.query('SELECT count(*)::int AS c FROM envelopes WHERE recipient_id=$1', [bob.e.account.userId])).rows[0].c === 0);
+  });
+
+  it('iletildi ve okundu bilgisi, yanıt, düzenleme, silme, tepki', async () => {
+    const convBA = `d:${alice.e.account.userId}`;
+    await waitFor(async () => (await alice.e.loadMessages(convAB))[0]?.status === 'delivered');
+    await bob.e.openConv(convBA);
+    await waitFor(async () => (await alice.e.loadMessages(convAB))[0]?.status === 'read');
+
+    const orig = (await bob.e.loadMessages(convBA))[0];
+    const reply = await bob.e.sendMessage(convBA, { text: 'Selam Alice', replyTo: orig });
+    await waitFor(async () => (await alice.e.loadMessages(convAB)).some((m) => m.id === reply!.id && m.replyTo?.id === orig.id));
+    await bob.e.editMessage(reply!, 'Selam Alice (düzenlendi)');
+    await waitFor(async () => (await alice.e.getMessage(reply!.id))?.text === 'Selam Alice (düzenlendi)');
+    await alice.e.react((await alice.e.getMessage(reply!.id))!, '👍');
+    await waitFor(async () => (await bob.e.getMessage(reply!.id))?.reactions?.[alice.e.account.userId] === '👍');
+    await bob.e.deleteForEveryone((await bob.e.getMessage(reply!.id))!);
+    await waitFor(async () => !!(await alice.e.getMessage(reply!.id))?.deleted);
+    expect((await alice.e.getMessage(reply!.id))!.text).toBeUndefined();
+  });
+
+  it('sahte düzenleme reddedilir: başkasının mesajı değiştirilemez', async () => {
+    const m = (await alice.e.loadMessages(convAB)).find((x) => x.author === alice.e.account.userId)!;
+    // Bob, Alice'in mesajını düzenlemeye çalışır (protokol düzeyinde)
+    await (bob.e as any).deliver({ type: 'direct', userId: alice.e.account.userId }, { kind: 'edit', id: m.id, dest: { type: 'direct', userId: alice.e.account.userId }, text: 'SAHTE', ts: Date.now() });
+    await new Promise((r) => setTimeout(r, 800)); await alice.e.idle();
+    expect((await alice.e.getMessage(m.id))!.text).not.toBe('SAHTE');
+  });
+
+  it('şifreli medya: sunucu yalnızca şifreli blob tutar, alıcı bütünlüğü doğrulayarak çözer', async () => {
+    const plain = new TextEncoder().encode('PDF-ICERIGI-cok-gizli-belge-' + 'x'.repeat(5000));
+    const att = await alice.e.uploadAttachment(new Blob([plain]), { mime: 'application/pdf', name: 'rapor.pdf', kind: 'file' });
+    await alice.e.sendMessage(convAB, { text: 'belge', attachments: [att] });
+    const dump = await allRowsText();
+    expect(dump).not.toContain('PDF-ICERIGI');
+    const convBA = `d:${alice.e.account.userId}`;
+    await waitFor(async () => (await bob.e.loadMessages(convBA)).some((m) => m.attachments?.[0]?.mediaId === att.mediaId));
+    const got = await bob.e.fetchAttachment(att);
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(plain);
+    // Değiştirilmiş blob reddedilir
+    await db.query(`UPDATE media SET data = set_byte(data, 40, (get_byte(data, 40) + 1) % 256) WHERE id=$1`, [att.mediaId]);
+    (bob.e as any).mediaCache.clear(); await bob.e.vault.delete(`media:${att.mediaId}`);
+    await expect(bob.e.fetchAttachment(att)).rejects.toThrow(/bütünlüğü/);
+  });
+
+  it('çoklu cihaz: QR ile eşleştirme, senkronizasyon ve tüm cihazlara iletim', async () => {
+    vaultConfig.dbName = `test-alice2-${n++}`;
+    const api2 = new Api(transport());
+    let qr = '';
+    const linking = A.linkAsNewDevice(api2, 'cihaz-parolasi-1', (q) => { qr = q; });
+    await waitFor(() => !!qr);
+    await A.approveLink(alice.e, qr);
+    const alice2 = await linking; engines.push(alice2);
+    expect(alice2.account.userId).toBe(alice.e.account.userId);
+    expect(alice2.account.deviceId).toBe(2);
+    await alice2.start();
+    await waitFor(() => alice2.convs.has(convAB)); // sync-state ile sohbet listesi geldi
+
+    const convBA = `d:${alice.e.account.userId}`;
+    const m = await bob.e.sendMessage(convBA, { text: 'iki cihaza birden' });
+    await waitFor(async () => !!(await alice.e.getMessage(m!.id)) && !!(await alice2.getMessage(m!.id)));
+    const own = await alice2.sendMessage(convAB, { text: 'ikinci cihazdan' });
+    await waitFor(async () => (await alice.e.getMessage(own!.id))?.author === alice.e.account.userId);
+    await waitFor(async () => (await bob.e.getMessage(own!.id))?.text === 'ikinci cihazdan');
+
+    // Cihaz kaldırma: kaldırılan cihaz bağlantıdan atılır
+    let kicked = false; alice2.onKicked = () => { kicked = true; };
+    await alice.e.api.del('/v1/devices/2');
+    await waitFor(() => kicked);
+    const m2 = await bob.e.sendMessage(convBA, { text: 'kaldırmadan sonra' });
+    await waitFor(async () => (await alice.e.getMessage(m2!.id))?.text === 'kaldırmadan sonra');
+  });
+
+  it('grup sohbeti: yalnızca üyeler alır, yönetici olmayan grubu değiştiremez', async () => {
+    const g = await alice.e.createGroup('Proje Ekibi', [bob.username, carol.username]);
+    await waitFor(() => bob.e.convs.has(g) && carol.e.convs.has(g));
+    const m = await carol.e.sendMessage(g, { text: 'gruba merhaba' });
+    await waitFor(async () => (await alice.e.getMessage(m!.id))?.text === 'gruba merhaba' && (await bob.e.getMessage(m!.id))?.text === 'gruba merhaba');
+    await expect(bob.e.updateGroup(g, { name: 'Ele geçirildi' })).rejects.toThrow(/yönetici/);
+    await (bob.e as any).deliver({ type: 'group', groupId: g.slice(2) }, { kind: 'group', groupId: g.slice(2), name: 'Ele geçirildi', members: [bob.e.account.userId], admins: [bob.e.account.userId], action: 'update' });
+    await new Promise((r) => setTimeout(r, 800));
+    expect(alice.e.convs.get(g)!.name).toBe('Proje Ekibi');
+    await alice.e.updateGroup(g, { remove: [carol.e.account.userId] });
+    await waitFor(() => !!carol.e.convs.get(g)?.left);
+    await expect(carol.e.sendMessage(g, { text: 'x' })).rejects.toThrow(/üyesi değilsiniz/);
+  });
+
+  it('kaybolan mesajlar süre dolunca yerelden silinir', async () => {
+    await alice.e.setTimer(convAB, 1);
+    const convBA = `d:${alice.e.account.userId}`;
+    await waitFor(() => bob.e.convs.get(convBA)?.timer === 1);
+    const m = await alice.e.sendMessage(convAB, { text: 'kendini imha edecek' });
+    await waitFor(async () => !!(await bob.e.getMessage(m!.id)));
+    await waitFor(async () => !(await bob.e.getMessage(m!.id)) && !(await alice.e.getMessage(m!.id)), 20000);
+    await alice.e.setTimer(convAB, 0);
+  });
+
+  it('kimlik değişikliği: uyarı gösterilir; doğrulanmış kişide onay olmadan gönderim engellenir', async () => {
+    const convAC = await alice.e.startDirect(carol.username);
+    await alice.e.sendMessage(convAC, { text: 'merhaba carol' });
+    await waitFor(async () => (await alice.e.loadMessages(convAC))[0]?.status === 'delivered');
+    const before = await alice.e.safetyNumber(carol.e.account.userId);
+    expect(before.number).toMatch(/^\d{60}$/);
+    await alice.e.setVerified(carol.e.account.userId, true);
+
+    // Carol telefonunu kaybetti: yeni cihazda parola ile girip kimliği sıfırlıyor
+    carol.e.stop();
+    vaultConfig.dbName = `test-carol-new-${n++}`;
+    const api = new Api(transport());
+    const s = await A.loginStart(api, carol.username, 'test-parolasi-123');
+    const carolNew = await A.loginResetIdentity(api, s.pendingToken, carol.username, 'test-parolasi-123');
+    await carolNew.start(); engines.push(carolNew);
+
+    // Carol yeni kimlikle Alice'e yazar → Alice uyarı alır
+    const convCA = await carolNew.startDirect(alice.username);
+    const hi = await carolNew.sendMessage(convCA, { text: 'yeni telefonum' });
+    await waitFor(async () => !!(await alice.e.getMessage(hi!.id)));
+    await waitFor(() => !!alice.e.convs.get(convAC)?.identityAlert);
+    const sys = (await alice.e.loadMessages(convAC)).find((m) => m.system?.kind === 'identity-changed');
+    expect(sys?.system?.text).toMatch(/güvenlik numarası değişti/);
+    const after = await alice.e.safetyNumber(carol.e.account.userId);
+    expect(after.number).not.toBe(before.number);
+    expect(after.verified).toBe(false);
+
+    // Doğrulanmış kişinin anahtarı değişti: kullanıcı onaylayana kadar gönderim engellenir
+    const blocked = await alice.e.sendMessage(convAC, { text: 'onaysız gönderilmemeli' });
+    expect(blocked!.status).toBe('failed');
+    expect(blocked!.failReason).toBe('identity');
+    await alice.e.acceptIdentity(carol.e.account.userId);
+    await waitFor(async () => (await carolNew.getMessage(blocked!.id))?.text === 'onaysız gönderilmemeli');
+  });
+
+  it('şifreli yedek: doğru parolayla açılır, yanlış parolayla açılmaz, Signal anahtarları içermez', async () => {
+    const entries = await alice.e.exportEntries();
+    expect(entries.some(([k]) => k.startsWith('sig:'))).toBe(false);
+    const file = await createBackup(entries, 'yedek-parolasi-9');
+    expect(file).not.toContain('merhaba');
+    await expect(readBackup(file, 'yanlis')).rejects.toThrow(/hatalı/);
+    const back = await readBackup(file, 'yedek-parolasi-9');
+    expect(back.length).toBe(entries.length);
+  });
+
+  it('kasa: yanlış parola ile açılmaz, diskteki değerler şifrelidir', async () => {
+    const { Vault } = await import('../src/crypto/vault');
+    vaultConfig.dbName = `test-vault-${n++}`;
+    const v = await Vault.create('dogru-parola');
+    await v.put('msg:test', { text: 'DISKTE-ACIK-OLMAMALI' });
+    v.lock();
+    await expect(Vault.unlock('yanlis-parola')).rejects.toThrow(/hatalı/);
+    const v2 = await Vault.unlock('dogru-parola');
+    expect((await v2.get<any>('msg:test')).text).toBe('DISKTE-ACIK-OLMAMALI');
+    const raw: any = await new Promise((res) => { const r = indexedDB.open(vaultConfig.dbName); r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').get('msg:test'); q.onsuccess = () => res(q.result); }; });
+    expect(new TextDecoder().decode(raw.ct)).not.toContain('DISKTE');
+  });
+});
