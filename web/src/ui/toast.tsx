@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-type T = { id: number; text: string; kind: 'info' | 'error' };
+type T = { id: number; text: string; kind: 'info' | 'error'; action?: { label: string; run: () => void } };
 let items: T[] = []; let seq = 0; const subs = new Set<() => void>();
-export function toast(text: string, kind: T['kind'] = 'info') {
-  const t = { id: ++seq, text, kind }; items = [...items, t]; subs.forEach((s) => s());
-  setTimeout(() => { items = items.filter((x) => x.id !== t.id); subs.forEach((s) => s()); }, 4000);
+export function toast(text: string, kind: T['kind'] = 'info', action?: T['action']) {
+  const t = { id: ++seq, text, kind, action }; items = [...items, t]; subs.forEach((s) => s());
+  setTimeout(() => { items = items.filter((x) => x.id !== t.id); subs.forEach((s) => s()); }, action ? 6000 : 4000);
 }
 export const toastError = (e: unknown) => { console.warn('[nexora]', (e as any)?.message); toast((e as any)?.message ?? 'Bir hata oluştu', 'error'); };
 import { applyUpdate, onUpdate, updateReady } from '../version';
@@ -23,7 +23,7 @@ export function Toaster() {
   useEffect(() => { const s = () => f((x) => x + 1); subs.add(s); return () => { subs.delete(s); }; }, []);
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex flex-col items-center gap-2 px-4" aria-live="polite">
-      {items.map((t) => <div key={t.id} className={`pointer-events-auto rounded-lg px-4 py-2.5 text-sm shadow-2xl ${t.kind === 'error' ? 'bg-danger text-night' : 'bg-card text-ink border border-line'}`}>{t.text}</div>)}
+      {items.map((t) => <div key={t.id} className={`anim-pop pointer-events-auto flex items-center gap-4 rounded-lg px-4 py-2.5 text-[14px] shadow-2xl ${t.kind === 'error' ? 'bg-danger text-night' : 'bg-[#2A3547] text-ink'}`}>{t.text}{t.action && <button className="font-semibold text-accent" onClick={() => { t.action!.run(); items = items.filter((x) => x.id !== t.id); subs.forEach((s) => s()); }}>{t.action.label}</button>}</div>)}
     </div>
   );
 }

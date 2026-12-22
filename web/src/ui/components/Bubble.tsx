@@ -31,6 +31,7 @@ function Meta({ m, mine, overlay }: { m: Message; mine: boolean; overlay?: boole
   return (
     <span className={`flex items-center gap-1 whitespace-nowrap text-[11px] leading-none tabular ${overlay ? 'rounded-full bg-black/45 px-1.5 py-1 text-white/90' : 'text-ink/55'}`}>
       {m.expiresIn ? <IcTimer size={11} aria-label="kaybolan mesaj" /> : null}
+      {m.starred && <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-label="yıldızlı"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z" /></svg>}
       {m.edited && !m.deleted && <span>düzenlendi</span>}
       <span>{time(m.ts)}</span>
       {mine && !m.deleted && <span className={m.status === 'read' ? '' : overlay ? '' : 'text-ink/55'}><Ticks status={m.status} size={16} /></span>}

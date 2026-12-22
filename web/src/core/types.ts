@@ -22,6 +22,8 @@ export interface Message {
   system?: { kind: 'identity-changed' | 'timer' | 'group' | 'info' | 'call'; text: string; missed?: boolean; video?: boolean };
   receipts?: Record<string, 'delivered' | 'read'>; // grup: üye -> durum
   reactions?: Record<string, string>;              // kullanıcı -> emoji
+  starred?: boolean;                               // yıldızlı (yalnızca benim cihazlarımda)
+  receiptAt?: Record<string, { delivered?: number; read?: number }>; // ileti bilgisi: kişi -> zamanlar
 }
 
 export interface Conversation {
@@ -29,6 +31,9 @@ export interface Conversation {
   peer?: string;                                  // direkt sohbette karşı taraf
   groupId?: string; name?: string; members?: string[]; admins?: string[]; left?: boolean;
   pinned?: boolean; archived?: boolean; muted?: boolean;
+  mutedUntil?: number;                            // sessize alma bitişi (yoksa: her zaman)
+  markedUnread?: boolean;                         // 'okunmadı olarak işaretle'
+  pinnedMsg?: string;                             // sohbette sabitlenmiş mesaj (herkes için)
   unread: number; lastTs: number; lastPreview?: string; lastAuthor?: string;
   timer?: number;                                 // kaybolan mesaj süresi (saniye)
   draft?: string; identityAlert?: boolean;
@@ -77,7 +82,8 @@ export type Content =
   | { kind: 'timer'; dest: Dest; seconds: number }
   | { kind: 'sent'; dest: Dest; content: Content }                    // kendi diğer cihazlarıma kopya
   | { kind: 'read-sync'; convId: ConvId; upTo: number }
-  | { kind: 'conv-sync'; convId: ConvId; pinned?: boolean; archived?: boolean; muted?: boolean; deletedForMe?: string[] }
+  | { kind: 'conv-sync'; convId: ConvId; pinned?: boolean; archived?: boolean; muted?: boolean; mutedUntil?: number; markedUnread?: boolean; deletedForMe?: string[]; starred?: string[]; unstarred?: string[]; cleared?: boolean; deleted?: boolean }
+  | { kind: 'pin'; dest: Dest; id: string; on: boolean }
   | { kind: 'sync-request' }
   | { kind: 'sync-state'; contacts: Contact[]; convs: Conversation[] }
   | { kind: 'status'; id: string; ts: number; text?: string; bg?: number; attachment?: Attachment; caption?: string }

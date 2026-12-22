@@ -46,4 +46,7 @@ export const IcPlus = I(<path d="M12 5v14M5 12h14" />);
 export const IcStatus = I(<><path d="M12 3a9 9 0 0 1 9 9" /><path d="M19.4 16.8A9 9 0 0 1 12 21" strokeDasharray="0" /><path d="M7.2 19.6A9 9 0 0 1 3 12M4.6 7.2A9 9 0 0 1 9 3.5" /><circle cx="12" cy="12" r="4.2" /></>);
 export const IcCamera = I(<><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" /><circle cx="12" cy="13.5" r="3.8" /></>);
 export const IcText = I(<><path d="M4 7V5h16v2M12 5v14M9 19h6" /></>);
+export const IcStar = I(<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z" />);
+export const IcInfo = I(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>);
+export const IcExport = I(<path d="M12 15V4m0 0L8 8m4-4 4 4M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6" />);
 export const IcKey = I(<><circle cx="8" cy="15" r="4" /><path d="m10.8 12.2 8.7-8.7M17 6l2.5 2.5M14.5 8.5 17 11" /></>);

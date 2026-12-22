@@ -15,6 +15,14 @@
 - Engelleme ve bildirme, tarayıcı bildirimleri (önizleme isteğe bağlı), profil fotoğrafı ve "hakkında"
 - Çevrimdışı giden kutusu: bağlantı gelince otomatik gönderim
 
+**Sohbet listesi ve mesaj araçları**
+- Sohbete uzun basınca (masaüstünde sağ tık veya satırdaki ok) menü: arşivle, sabitle (en fazla 5), sessize al (8 saat / 1 hafta / her zaman), okundu/okunmadı işaretle, engelle, gruptan çık, temizle, sil
+- Çoklu seçim modu: birden fazla sohbeti birlikte sabitle, sessize al, arşivle, sil
+- Mobilde kaydırma: sola kaydır arşivle, sağa kaydır okundu/okunmadı; arşivlemede "Geri al"
+- Yıldızlı mesajlar, sohbette herkes için sabitlenmiş mesaj, ileti bilgisi (iletilme/okunma saatleri, gruplarda kişi kişi)
+- Kişi/grup bilgisinde ortak medya, belgeler ve bağlantılar; sohbeti metin olarak dışa aktarma; tümünü okundu sayma
+- Bu ayarlar bağlı cihazlarınız arasında şifreli olarak eşitlenir
+
 **Durum, tek görüntüleme ve aramalar**
 - Durum (hikâye): metin, fotoğraf ve video; 24 saat sonra kaybolur, görüntüleyenler listesi, duruma yanıt, gizlilik (kişilerim / hariç tutulanlar / yalnızca seçilenler). Durumlar kişilere uçtan uca şifreli dağıtılır; sunucu durum ile mesajı birbirinden ayıramaz.
 - Tek görüntülemelik fotoğraf ve video: alıcı bir kez açar, medya cihaza yazılmaz, kapatılınca anahtarı her iki tarafta da silinir; iletilemez.

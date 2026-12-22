@@ -246,7 +246,7 @@ export class Engine {
         void this.sendContent(from, { kind: 'receipt', status: 'delivered', ids: [m.id] }).catch(() => {});
         this.clearTyping(convId, from);
         const conv = this.convs.get(convId)!;
-        if (!conv.muted) this.onNotify?.({ convId, title: conv.type === 'group' ? conv.name ?? 'Grup' : this.nameOf(from), body: this.previewOf(m) });
+        if (!this.isMuted(conv)) this.onNotify?.({ convId, title: conv.type === 'group' ? conv.name ?? 'Grup' : this.nameOf(from), body: this.previewOf(m) });
         return;
       }
       case 'sent': {
@@ -267,6 +267,8 @@ export class Engine {
           if (!conv) continue;
           if (conv.type === 'direct' && conv.peer !== from) continue;
           if (conv.type === 'group' && !conv.members?.includes(from)) continue;
+          const at = { ...m.receiptAt?.[from] }; if (!at.delivered) at.delivered = Date.now(); if (c.status === 'read' && !at.read) at.read = Date.now();
+          m.receiptAt = { ...m.receiptAt, [from]: at };
           if (conv.type === 'group') {
             m.receipts = { ...m.receipts, [from]: c.status === 'read' ? 'read' : (m.receipts?.[from] ?? 'delivered') };
             const others = (conv.members ?? []).filter((x) => x !== this.account.userId);
@@ -315,9 +317,13 @@ export class Engine {
       case 'conv-sync': {
         if (!self) return;
         const conv = this.convs.get(c.convId); if (!conv) return;
-        for (const k of ['pinned', 'archived', 'muted'] as const) if (c[k] !== undefined) conv[k] = c[k];
+        if (c.deleted) { await this.deleteConv(c.convId, false); return; }
+        if (c.cleared) { await this.clearConv(c.convId, false); return; }
+        for (const k of ['pinned', 'archived', 'muted', 'markedUnread'] as const) if (c[k] !== undefined) conv[k] = c[k];
+        if (c.muted !== undefined) conv.mutedUntil = c.mutedUntil;
         await this.saveConv(conv);
         for (const id of c.deletedForMe ?? []) await this.deleteLocal(id);
+        for (const id of [...(c.starred ?? []), ...(c.unstarred ?? [])]) { const m = await this.getMessage(id); if (m) { m.starred = !!c.starred?.includes(id); await this.updateMessage(m); } }
         return;
       }
       case 'sync-request': {
@@ -328,6 +334,16 @@ export class Engine {
       case 'call-offer': case 'call-answer': case 'call-end': {
         if (!self && !this.convs.has(`d:${from}`) && c.kind === 'call-offer') { await this.ensureDirect(from); }
         this.onCall?.(from, fromDevice, c, this.envTs);
+        return;
+      }
+      case 'pin': {
+        const convId = convOf(c.dest.type === 'direct' ? { type: 'direct', userId: self ? c.dest.userId : from } : c.dest);
+        const conv = this.convs.get(convId); if (!conv) return;
+        if (conv.type === 'group' && !self && !conv.members?.includes(from)) return;
+        const m = await this.getMessage(c.id); if (!m || m.convId !== convId) return;
+        if (c.on) conv.pinnedMsg = c.id; else if (conv.pinnedMsg === c.id) conv.pinnedMsg = undefined;
+        await this.saveConv(conv);
+        if (c.on) await this.systemMessage(convId, self ? 'Bir mesajı sabitlediniz' : `${this.nameOf(from)} bir mesajı sabitledi`, 'info');
         return;
       }
       case 'opened': {
@@ -454,7 +470,8 @@ export class Engine {
       const seenNow = incoming && this.activeConv === m.convId && this.isVisible();
       if (incoming && !m.system && !seenNow) conv.unread++;
       if (seenNow && !m.system) void this.markRead(m.convId);
-      if (conv.archived && incoming && !conv.muted) conv.archived = false;
+      if (conv.archived && incoming && !this.isMuted(conv)) conv.archived = false;
+      if (incoming && conv.markedUnread && seenNow) conv.markedUnread = false;
       await this.saveConv(conv);
     }
     this.emit();
@@ -501,6 +518,8 @@ export class Engine {
       const incoming = list.filter((m) => m.author !== this.account.userId && !m.system);
       if (n > 0 && incoming.length) this.unreadFrom.set(convId, incoming[Math.max(0, incoming.length - n)].ts);
       else this.unreadFrom.delete(convId);
+      const cv = this.convs.get(convId);
+      if (cv?.markedUnread) { cv.markedUnread = false; await this.saveConv(cv); void this.sendToSelf({ kind: 'conv-sync', convId, markedUnread: false }).catch(() => {}); }
       if (this.isVisible()) await this.markRead(convId);
     }
     this.emit();
@@ -649,13 +668,15 @@ export class Engine {
     if (m.viewOnce) throw new Error('Tek görüntülemelik mesajlar iletilemez');
     await this.sendMessage(toConv, { text: m.text, attachments: m.attachments, forwarded: true });
   }
-  async clearConv(convId: ConvId) {
+  async clearConv(convId: ConvId, sync = true) {
+    if (sync) void this.sendToSelf({ kind: 'conv-sync', convId, cleared: true }).catch(() => {});
     for (const m of await this.loadMessages(convId)) { await this.vault.delete(msgKey(m)); await this.vault.delete(`mid:${m.id}`); }
     this.messages.set(convId, []);
     await this.refreshConvPreview(convId);
   }
-  async deleteConv(convId: ConvId) {
-    await this.clearConv(convId);
+  async deleteConv(convId: ConvId, sync = true) {
+    if (sync) void this.sendToSelf({ kind: 'conv-sync', convId, deleted: true }).catch(() => {});
+    await this.clearConv(convId, false);
     this.convs.delete(convId); await this.vault.delete(`conv:${convId}`);
     this.emit();
   }
@@ -676,9 +697,13 @@ export class Engine {
     if (changed) this.emit();
   }
 
-  async setConvFlags(convId: ConvId, flags: { pinned?: boolean; archived?: boolean; muted?: boolean }) {
+  isMuted(c: Conversation) { return !!c.muted && (!c.mutedUntil || c.mutedUntil > Date.now()); }
+  async setConvFlags(convId: ConvId, flags: { pinned?: boolean; archived?: boolean; muted?: boolean; mutedUntil?: number; markedUnread?: boolean }) {
     const conv = this.convs.get(convId); if (!conv) return;
-    Object.assign(conv, flags); await this.saveConv(conv);
+    if (flags.pinned && !conv.pinned && [...this.convs.values()].filter((x) => x.pinned && !x.archived).length >= 5) throw new Error('En fazla 5 sohbet sabitlenebilir');
+    if (flags.muted === false) flags.mutedUntil = undefined;
+    if (flags.archived) flags.pinned = false;
+    Object.assign(conv, flags); if (flags.muted === false) delete conv.mutedUntil; await this.saveConv(conv);
     void this.sendToSelf({ kind: 'conv-sync', convId, ...flags }).catch(() => {});
   }
   async saveDraft(convId: ConvId, draft: string) {
@@ -799,6 +824,45 @@ export class Engine {
     }
   }
   private lastFullSweep = 0;
+
+  // ---------------- sohbet listesi ve mesaj araçları ----------------
+  async markAllRead() { for (const c of this.convs.values()) if (c.unread || c.markedUnread) { if (c.markedUnread) await this.setConvFlags(c.id, { markedUnread: false }); await this.markRead(c.id); } }
+  async toggleRead(convId: ConvId) {
+    const c = this.convs.get(convId); if (!c) return;
+    if (c.unread > 0 || c.markedUnread) { if (c.markedUnread) await this.setConvFlags(convId, { markedUnread: false }); await this.markRead(convId); }
+    else await this.setConvFlags(convId, { markedUnread: true });
+  }
+  async star(m: Message, on: boolean) {
+    m.starred = on || undefined; await this.updateMessage(m);
+    void this.sendToSelf({ kind: 'conv-sync', convId: m.convId, ...(on ? { starred: [m.id] } : { unstarred: [m.id] }) }).catch(() => {});
+  }
+  async starredMessages(): Promise<Message[]> {
+    if (!this.allLoaded) { for (const id of this.convs.keys()) await this.loadMessages(id); this.allLoaded = true; }
+    return [...this.messages.values()].flat().filter((m) => m.starred && !m.deleted).sort((a, b) => b.ts - a.ts);
+  }
+  /** Mesajı sohbette herkes için sabitle (Telegram/WhatsApp) */
+  async pinMessage(m: Message, on: boolean) {
+    const dest = this.destOf(m.convId);
+    const c: Content = { kind: 'pin', dest, id: m.id, on };
+    await this.handleContent(this.account.userId, this.account.deviceId, c);
+    await this.deliver(dest, c);
+  }
+  async sharedMedia(convId: ConvId) {
+    const list = (await this.loadMessages(convId)).filter((m) => !m.deleted && !m.viewOnce);
+    const media = list.filter((m) => m.attachments?.some((a) => a.kind === 'image' || a.kind === 'video')).reverse();
+    const docs = list.filter((m) => m.attachments?.some((a) => a.kind === 'file')).reverse();
+    const links = list.filter((m) => /https?:\/\//.test(m.text ?? '')).reverse();
+    return { media, docs, links };
+  }
+  /** Sohbeti düz metin olarak dışa aktar (medya hariç) */
+  async exportChat(convId: ConvId): Promise<string> {
+    const conv = this.convs.get(convId)!;
+    const f = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'short', timeStyle: 'short' });
+    const lines = (await this.loadMessages(convId)).filter((m) => !m.deleted).map((m) =>
+      `[${f.format(m.ts)}] ${m.system ? '' : `${m.author === this.account.userId ? this.account.displayName : this.nameOf(m.author)}: `}${m.system ? m.system.text : this.previewOf(m)}`);
+    const title = conv.type === 'group' ? conv.name : this.nameOf(conv.peer!);
+    return `Nexora sohbet dışa aktarımı — ${title}\nOluşturma: ${f.format(Date.now())}\n\n${lines.join('\n')}\n`;
+  }
 
   // ---------------- aramalar ----------------
   async sendSignal(userId: string, c: Content) { await this.sendContent(userId, c); }

@@ -1,4 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import type { Attachment, Message } from '../../core/types';
+import { MuteDialog } from './ConvActions';
+import { bytes, listTime } from '../format';
+import { IcFile } from './icons';
 import { useEngine } from '../useEngine';
 import type { ConvId } from '../../core/types';
 import { Avatar } from './Avatar';
@@ -14,7 +18,12 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
   const ct = c.peer ? e.contacts.get(c.peer) : undefined;
   const isAdmin = c.type === 'group' && !!c.admins?.includes(e.account.userId);
   const [confirm, setConfirm] = useState<null | 'clear' | 'delete' | 'leave' | 'block'>(null);
-  const [add, setAdd] = useState(''); const [rename, setRename] = useState(c.name ?? '');
+  const [add, setAdd] = useState('');
+  const [muteDlg, setMuteDlg] = useState(false);
+  const [shared, setShared] = useState<Awaited<ReturnType<typeof e.sharedMedia>> | null>(null);
+  const [tab, setTab] = useState<'media' | 'docs' | 'links' | null>(null);
+  useEffect(() => { void e.sharedMedia(convId).then(setShared); }, [convId, e.version]); // eslint-disable-line
+  const [rename, setRename] = useState(c.name ?? '');
   const title = c.type === 'group' ? c.name ?? 'Grup' : ct?.displayName ?? '…';
   const blocked = c.peer ? e.blocked.has(c.peer) : false;
   const run = async (fn: () => Promise<unknown>, ok?: string) => { try { await fn(); if (ok) toast(ok); } catch (x) { toastError(x); } };
@@ -29,6 +38,20 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
         {c.type === 'group' && <p className="text-sm text-muted">{c.members?.length ?? 0} üye</p>}
       </div>
 
+      {shared && (shared.media.length + shared.docs.length + shared.links.length > 0) && (
+        <div className="mt-5">
+          <button className="flex w-full items-center justify-between py-1 text-[14px]" onClick={() => setTab(tab ? null : 'media')}><span className="text-muted">Medya, bağlantılar ve belgeler</span><span className="text-faint tabular">{shared.media.length + shared.docs.length + shared.links.length} ›</span></button>
+          {!tab && shared.media.length > 0 && <div className="mt-2 grid grid-cols-4 gap-1">{shared.media.slice(0, 4).map((m) => <Thumb key={m.id} m={m} />)}</div>}
+          {tab && (
+            <div className="mt-2">
+              <div className="mb-2 flex gap-2 text-[13px]">{([['media', `Medya ${shared.media.length}`], ['docs', `Belgeler ${shared.docs.length}`], ['links', `Bağlantılar ${shared.links.length}`]] as const).map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`rounded-full px-3 py-1 ${tab === k ? 'bg-accent/15 text-accent' : 'bg-card text-muted'}`}>{l}</button>)}</div>
+              {tab === 'media' && <div className="grid max-h-72 grid-cols-4 gap-1 overflow-y-auto">{shared.media.map((m) => <Thumb key={m.id} m={m} />)}</div>}
+              {tab === 'docs' && <div className="max-h-72 overflow-y-auto">{shared.docs.flatMap((m) => m.attachments!.filter((a) => a.kind === 'file').map((a) => <DocRow key={a.mediaId} a={a} ts={m.ts} />))}</div>}
+              {tab === 'links' && <div className="max-h-72 space-y-1 overflow-y-auto">{shared.links.flatMap((m) => (m.text!.match(/https?:\/\/[^\s<]+/g) ?? []).map((u, i) => <a key={m.id + i} href={u} target="_blank" rel="noopener noreferrer nofollow" className="block truncate rounded-md bg-card px-3 py-2 text-[13.5px] text-read hover:underline">{u}</a>))}</div>}
+            </div>
+          )}
+        </div>
+      )}
       <div className="-mx-5 mt-5 divide-y divide-line border-y border-line">
         {c.type === 'direct' && <button className="row-btn" onClick={onSafety}><IcShield className="text-accent" /> <span className="flex-1 text-sm">Güvenlik numarasını doğrula</span></button>}
         <div className="flex items-center gap-3 px-4 py-3">
@@ -38,7 +61,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
           </select>
         </div>
         <div className="px-4">
-          <Toggle label="Bildirimleri sessize al" checked={!!c.muted} onChange={(v) => void e.setConvFlags(convId, { muted: v })} />
+          <Toggle label="Bildirimleri sessize al" hint={e.isMuted(c) && c.mutedUntil ? `${new Date(c.mutedUntil).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })} tarihine kadar` : undefined} checked={e.isMuted(c)} onChange={(v) => (v ? setMuteDlg(true) : void e.setConvFlags(convId, { muted: false }))} />
           <Toggle label="Sohbeti sabitle" checked={!!c.pinned} onChange={(v) => void e.setConvFlags(convId, { pinned: v })} />
           <Toggle label="Arşivle" checked={!!c.archived} onChange={(v) => void e.setConvFlags(convId, { archived: v })} />
         </div>
@@ -97,6 +120,29 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
           </div>
         </div>
       )}
+      {muteDlg && <MuteDialog count={1} onPick={(ms) => void e.setConvFlags(convId, { muted: true, mutedUntil: ms ? Date.now() + ms : undefined })} onClose={() => setMuteDlg(false)} />}
     </Modal>
   );
+}
+
+function Thumb({ m }: { m: Message }) {
+  const e = useEngine();
+  const a = m.attachments!.find((x) => x.kind === 'image' || x.kind === 'video')!;
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    let u: string | undefined; let alive = true;
+    if (a.kind === 'image') e.fetchAttachment(a).then((b) => { if (alive) { u = URL.createObjectURL(b); setUrl(u); } }).catch(() => {});
+    return () => { alive = false; if (u) URL.revokeObjectURL(u); };
+  }, [a.mediaId]); // eslint-disable-line
+  return (
+    <button className="relative aspect-square overflow-hidden rounded-md bg-card" onClick={() => url && window.open(url, '_blank', 'noopener')} aria-label={a.kind === 'video' ? 'Video' : 'Fotoğraf'}>
+      {(url || a.thumb) && <img src={url ?? a.thumb} alt="" className={`h-full w-full object-cover ${url ? '' : 'blur-sm'}`} />}
+      {a.kind === 'video' && <span className="absolute inset-0 flex items-center justify-center text-white/90">▶</span>}
+    </button>
+  );
+}
+function DocRow({ a, ts }: { a: Attachment; ts: number }) {
+  const e = useEngine();
+  const dl = async () => { const b = await e.fetchAttachment(a); const u = URL.createObjectURL(new Blob([b], { type: 'application/octet-stream' })); const l = document.createElement('a'); l.href = u; l.download = a.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); };
+  return <button className="flex w-full items-center gap-3 rounded-md px-1 py-2 text-left hover:bg-white/5" onClick={() => void dl()}><IcFile size={20} className="shrink-0 text-muted" /><span className="min-w-0 flex-1"><span className="block truncate text-[14px]">{a.name}</span><span className="text-[12px] text-faint">{bytes(a.size)} · {listTime(ts)}</span></span></button>;
 }

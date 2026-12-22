@@ -234,6 +234,43 @@ describe('Nexora E2EE', () => {
     expect(await bob.e.vault.get(`status:${id1}`)).toBeUndefined();
   });
 
+  it('sohbet araçları: okunmadı işareti, sessize alma süresi, sabit sınırı, yıldız, sabit mesaj, ileti bilgisi, dışa aktarma', async () => {
+    const convBA = `d:${alice.e.account.userId}`;
+    await bob.e.toggleRead(convBA);
+    expect(bob.e.convs.get(convBA)!.markedUnread).toBe(true);
+    await bob.e.openConv(convBA);
+    expect(bob.e.convs.get(convBA)!.markedUnread).toBe(false);
+    await bob.e.openConv(null);
+    await bob.e.setConvFlags(convBA, { muted: true, mutedUntil: Date.now() - 1 });
+    expect(bob.e.isMuted(bob.e.convs.get(convBA)!)).toBe(false); // süresi dolan sessize alma
+    await bob.e.setConvFlags(convBA, { muted: true, mutedUntil: Date.now() + 3600_000 });
+    expect(bob.e.isMuted(bob.e.convs.get(convBA)!)).toBe(true);
+    await bob.e.setConvFlags(convBA, { muted: false });
+    // Arşivlenen sohbet sabitlenemez; sabitleme 5 ile sınırlı
+    await bob.e.setConvFlags(convBA, { pinned: true, archived: true });
+    expect(bob.e.convs.get(convBA)!.pinned).toBe(false);
+    await bob.e.setConvFlags(convBA, { archived: false });
+
+    const m = await alice.e.sendMessage(convAB, { text: 'sabitlenecek mesaj' });
+    await waitFor(async () => !!(await bob.e.getMessage(m!.id)));
+    await alice.e.pinMessage((await alice.e.getMessage(m!.id))!, true);
+    await waitFor(() => bob.e.convs.get(convBA)!.pinnedMsg === m!.id);
+    await alice.e.pinMessage((await alice.e.getMessage(m!.id))!, false);
+    await waitFor(() => !bob.e.convs.get(convBA)!.pinnedMsg);
+
+    await bob.e.openConv(convBA);
+    await waitFor(async () => !!(await alice.e.getMessage(m!.id))?.receiptAt?.[bob.e.account.userId]?.read);
+    const at = (await alice.e.getMessage(m!.id))!.receiptAt![bob.e.account.userId];
+    expect(at.delivered! <= at.read!).toBe(true);
+    await bob.e.openConv(null);
+
+    await alice.e.star((await alice.e.getMessage(m!.id))!, true);
+    expect((await alice.e.starredMessages()).some((x) => x.id === m!.id)).toBe(true);
+    const txt = await alice.e.exportChat(convAB);
+    expect(txt).toContain('sabitlenecek mesaj');
+    expect(txt).toContain('Nexora sohbet dışa aktarımı');
+  });
+
   it('kimlik değişikliği: uyarı gösterilir; doğrulanmış kişide onay olmadan gönderim engellenir', async () => {
     const convAC = await alice.e.startDirect(carol.username);
     await alice.e.sendMessage(convAC, { text: 'merhaba carol' });

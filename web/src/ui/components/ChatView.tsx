@@ -8,7 +8,9 @@ import { Composer } from './Composer';
 import { ConvInfo, TIMERS } from './ConvInfo';
 import { Modal } from './Modal';
 import { dayLabel, lastSeen, sameDay, listTime } from '../format';
-import { IcAlert, IcBack, IcCopy, IcEdit, IcForward, IcLock, IcReply, IcSearch, IcTrash, IcClose, IcMore, IcTimer, IcMute, IcUser, IcShield } from './icons';
+import { IcAlert, IcBack, IcCopy, IcEdit, IcForward, IcLock, IcReply, IcSearch, IcTrash, IcClose, IcMore, IcTimer, IcMute, IcUser, IcShield, IcStar, IcPin, IcInfo, IcExport } from './icons';
+import { MuteDialog } from './ConvActions';
+import { time as fmtTime, dayLabel as fmtDay } from '../format';
 import { toast, toastError } from '../toast';
 import { SafetyNumber } from './SafetyNumber';
 import { IcPhone, IcVideo, useCalls } from './CallScreen';
@@ -35,6 +37,10 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const [search, setSearch] = useState<string | null>(null);
   const [hl, setHl] = useState<string | undefined>(jumpTo);
   const [headMenu, setHeadMenu] = useState(false);
+  const [infoMsg, setInfoMsg] = useState<Message>();
+  const [muteDlg, setMuteDlg] = useState(false);
+  const [pinnedM, setPinnedM] = useState<Message>();
+  useEffect(() => { if (conv.pinnedMsg) void e.getMessage(conv.pinnedMsg).then((m) => setPinnedM(m && !m.deleted ? m : undefined)); else setPinnedM(undefined); }, [conv.pinnedMsg, e.version]); // eslint-disable-line
   const calls = useCalls();
   const call = (video: boolean) => { if (conv.peer) void calls.start(conv.peer, video).catch(toastError); };
   const [unreadFrom] = useState(() => e.unreadFrom.get(convId));
@@ -138,13 +144,24 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcUser size={19} className="text-muted" /> {conv.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px] sm:hidden" onClick={() => setSearch('')}><IcSearch size={19} className="text-muted" /> Ara</button>
                 {conv.peer && <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setSafety(true)}><IcShield size={19} className="text-muted" /> Güvenlik numarası</button>}
-                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.setConvFlags(convId, { muted: !conv.muted })}><IcMute size={19} className="text-muted" /> {conv.muted ? 'Sesi aç' : 'Sessize al'}</button>
+                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => (e.isMuted(conv) ? void e.setConvFlags(convId, { muted: false }) : setMuteDlg(true))}><IcMute size={19} className="text-muted" /> {e.isMuted(conv) ? 'Bildirimleri aç' : 'Sessize al'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcTimer size={19} className="text-muted" /> Kaybolan mesajlar <span className="ml-auto text-xs text-faint">{TIMERS.find(([s]) => s === (conv.timer ?? 0))?.[1]}</span></button>
+                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.exportChat(convId).then((t) => { const u = URL.createObjectURL(new Blob([t], { type: 'text/plain;charset=utf-8' })); const a = document.createElement('a'); a.href = u; a.download = `Nexora sohbeti - ${title.replace(/[\\/:*?"<>|]/g, '')}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); })}><IcExport size={19} className="text-muted" /> Sohbeti dışa aktar</button>
               </div>
             </>)}
           </div>
         </div>
       </header>
+      {pinnedM && (
+        <div className="z-10 flex items-center gap-3 border-t border-line bg-panel px-4 py-2">
+          <IcPin size={16} className="shrink-0 text-accent" />
+          <button className="min-w-0 flex-1 text-left" onClick={() => setHl(pinnedM.id)}>
+            <span className="block text-[12.5px] font-medium text-accent">Sabitlenmiş mesaj</span>
+            <span className="block truncate text-[13.5px] text-muted">{e.previewOf(pinnedM)}</span>
+          </button>
+          <button className="icon-btn h-8 w-8" aria-label="Sabitlemeyi kaldır" onClick={() => void e.pinMessage(pinnedM, false).catch(toastError)}><IcClose size={16} /></button>
+        </div>
+      )}
       {search !== null && <InChatSearch convId={convId} q={search} setQ={setSearch} onJump={setHl} />}
       {conv.identityAlert && (
         <button className="flex items-center gap-2.5 bg-[#2A2410] px-4 py-2.5 text-left text-[13px] text-warn" onClick={() => setSafety(true)}>
@@ -192,7 +209,13 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
         onReact={(em) => act(() => e.react(menu.m, menu.m.reactions?.[e.account.userId] === em ? '' : em))}
         onCopy={() => act(async () => { await navigator.clipboard.writeText(menu.m.text ?? ''); toast('Kopyalandı'); })}
         onDeleteAll={() => act(() => e.deleteForEveryone(menu.m))}
-        onDeleteMe={() => act(() => e.deleteForMe(menu.m))} />}
+        onDeleteMe={() => act(() => e.deleteForMe(menu.m))}
+        onStar={() => act(async () => { await e.star(menu.m, !menu.m.starred); toast(menu.m.starred ? 'Yıldızlandı' : 'Yıldız kaldırıldı'); })}
+        pinned={conv.pinnedMsg === menu.m.id}
+        onPin={() => act(() => e.pinMessage(menu.m, conv.pinnedMsg !== menu.m.id))}
+        onInfo={() => { setInfoMsg(menu.m); setMenu(null); }} />}
+      {infoMsg && <MessageInfo m={infoMsg} onClose={() => setInfoMsg(undefined)} />}
+      {muteDlg && <MuteDialog count={1} onPick={(ms) => void e.setConvFlags(convId, { muted: true, mutedUntil: ms ? Date.now() + ms : undefined }).then(() => toast('Bildirimler sessize alındı'))} onClose={() => setMuteDlg(false)} />}
       {view && <ImageViewer url={view} onClose={() => setView(undefined)} />}
       {once && (
         <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-black" role="dialog" aria-label="Tek görüntülemelik medya" onContextMenu={(x) => x.preventDefault()}>
@@ -248,8 +271,9 @@ function InChatSearch({ convId, q, setQ, onJump }: { convId: ConvId; q: string; 
   );
 }
 
-function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe }: {
+function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe, onStar, onPin, onInfo, pinned }: {
   m: Message; rect: DOMRect; onClose: () => void; onReply: () => void; onEdit: () => void; onForward: () => void; onReact: (e: string) => void; onCopy: () => void; onDeleteAll: () => void; onDeleteMe: () => void;
+  onStar: () => void; onPin: () => void; onInfo: () => void; pinned: boolean;
 }) {
   const e = useEngine();
   const mine = m.author === e.account.userId;
@@ -257,7 +281,7 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
   const [more, setMore] = useState(false);
   const canEdit = mine && !!m.text && !m.attachments?.length && Date.now() - m.ts < 15 * 60_000 && m.status !== 'failed' && !m.deleted;
   const canDeleteAll = mine && Date.now() - m.ts < 48 * 3600_000 && !m.deleted;
-  const W = 252, H = 330;
+  const W = 252, H = 430;
   const below = rect.bottom + 8 + H < window.innerHeight;
   const top = below ? rect.bottom + 6 : Math.max(8, rect.top - H - 6);
   const left = Math.min(window.innerWidth - W - 8, Math.max(8, mine ? rect.right - W : rect.left));
@@ -279,6 +303,9 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
             {!m.deleted && !m.viewOnce && <button className={item} onClick={onForward}><IcForward size={19} className="text-muted" /> İlet</button>}
             {m.text && !m.deleted && <button className={item} onClick={onCopy}><IcCopy size={19} className="text-muted" /> Kopyala</button>}
             {canEdit && <button className={item} onClick={onEdit}><IcEdit size={19} className="text-muted" /> Düzenle</button>}
+            {!m.deleted && <button className={item} onClick={onStar}><IcStar size={19} className="text-muted" /> {m.starred ? 'Yıldızı kaldır' : 'Yıldızla'}</button>}
+            {!m.deleted && !m.viewOnce && <button className={item} onClick={onPin}><IcPin size={19} className="text-muted" /> {pinned ? 'Sabitlemeyi kaldır' : 'Sabitle'}</button>}
+            {mine && !m.deleted && <button className={item} onClick={onInfo}><IcInfo size={19} className="text-muted" /> Bilgi</button>}
             <button className={`${item} text-danger`} onClick={() => setConfirm(true)}><IcTrash size={19} /> Sil</button>
           </>) : (<>
             <p className="px-4 pb-1.5 pt-3 text-[15px]">Mesaj silinsin mi?</p>
@@ -307,6 +334,38 @@ function ForwardPicker({ onClose, onPick }: { onClose: () => void; onPick: (id: 
         ))}
         {!convs.length && <p className="px-5 py-4 text-sm text-muted">Sohbet bulunamadı.</p>}
       </div>
+    </Modal>
+  );
+}
+
+/** İleti bilgisi: iletilme ve okunma zamanları (gruplarda üye bazında) */
+function MessageInfo({ m, onClose }: { m: Message; onClose: () => void }) {
+  const e = useEngine();
+  const conv = e.convs.get(m.convId)!;
+  const when = (t?: number) => (t ? `${fmtDay(t)} ${fmtTime(t)}` : '—');
+  const people = conv.type === 'group' ? (conv.members ?? []).filter((u) => u !== e.account.userId) : [conv.peer!];
+  return (
+    <Modal title="İleti bilgisi" onClose={onClose}>
+      <div className="mb-4 rounded-lg bg-own px-3 py-2 text-[14.5px]"><span className="line-clamp-4 whitespace-pre-wrap break-words">{e.previewOf(m)}</span><span className="mt-1 block text-right text-[11px] text-ink/55">{fmtTime(m.ts)}</span></div>
+      {conv.type === 'direct' ? (
+        <div className="space-y-3 text-[14.5px]">
+          <div className="flex justify-between"><span className="text-read">✓✓ Okundu</span><span className="text-muted tabular">{when(m.receiptAt?.[conv.peer!]?.read)}</span></div>
+          <div className="flex justify-between"><span className="text-muted">✓✓ İletildi</span><span className="text-muted tabular">{when(m.receiptAt?.[conv.peer!]?.delivered)}</span></div>
+        </div>
+      ) : (
+        <div className="-mx-5">
+          {(['read', 'delivered'] as const).map((k) => {
+            const list = people.filter((u) => (k === 'read' ? m.receiptAt?.[u]?.read : m.receiptAt?.[u]?.delivered && !m.receiptAt?.[u]?.read));
+            return (
+              <div key={k} className="pb-2">
+                <p className={`px-5 pb-1 pt-2 text-[13px] font-medium ${k === 'read' ? 'text-read' : 'text-muted'}`}>{k === 'read' ? 'Okuyanlar' : 'İletilenler'} · {list.length}</p>
+                {list.map((u) => <div key={u} className="flex justify-between px-5 py-1.5 text-[14.5px]"><span>{e.nameOf(u)}</span><span className="text-faint tabular">{when(m.receiptAt?.[u]?.[k])}</span></div>)}
+              </div>
+            );
+          })}
+          <p className="px-5 pt-1 text-xs text-faint">Okundu bilgisini kapatan kişiler "okuyanlar" listesinde görünmez.</p>
+        </div>
+      )}
     </Modal>
   );
 }
