@@ -10,7 +10,7 @@ export function LockScreen({ onUnlock, onWipe, error, expired }: { onUnlock: (p:
     try { await onUnlock(pass); } catch (x: any) { setErr(x.message); } finally { setBusy(false); setPass(''); }
   };
   return (
-    <div className="flex min-h-full items-center justify-center p-4">
+    <div className="safe-top flex min-h-full items-center justify-center p-4">
       <div className="w-full max-w-sm space-y-6 text-center">
         <div className="flex justify-center"><Wordmark /></div>
         <div className="card p-6 text-left">

@@ -1,6 +1,6 @@
 // Nexora service worker: yalnızca uygulama kabuğunu (HTML/JS/CSS/ikon) önbelleğe alır.
 // API yanıtları, medya ve mesajlar ASLA önbelleğe alınmaz.
-const CACHE = 'nexora-shell-v1';
+const CACHE = 'nexora-shell-v2';
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', (e) => {

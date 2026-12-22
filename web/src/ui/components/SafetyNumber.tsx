@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import { useEngine } from '../useEngine';
 import { Modal, Toggle } from './Modal';
 import { QrScanner } from './QrScanner';
@@ -15,6 +14,7 @@ export function SafetyNumber({ userId, onClose }: { userId: string; onClose: () 
 
   const load = useCallback(async () => {
     const r = await e.safetyNumber(userId); setSn(r);
+    const { default: QRCode } = await import('qrcode');
     setQr(await QRCode.toDataURL(`nexora-safety:${r.number}`, { margin: 1, width: 220, color: { dark: '#0B1120', light: '#F9FAFB' } }));
   }, [e, userId]);
   useEffect(() => { void load().catch(toastError); }, [load]);

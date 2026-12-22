@@ -8,7 +8,7 @@ import { toast, toastError } from '../toast';
 
 export const TIMERS: [number, string][] = [[0, 'Kapalı'], [300, '5 dakika'], [3600, '1 saat'], [86400, '24 saat'], [604800, '7 gün'], [7776000, '90 gün']];
 
-export function ConvInfo({ convId, onClose, onSafety, onOpen }: { convId: ConvId; onClose: () => void; onSafety: () => void; onOpen: (id: ConvId) => void }) {
+export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { convId: ConvId; onClose: () => void; onSafety: () => void; onOpen: (id: ConvId) => void; onDeleted: () => void }) {
   const e = useEngine();
   const c = e.convs.get(convId)!;
   const ct = c.peer ? e.contacts.get(c.peer) : undefined;
@@ -22,7 +22,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen }: { convId: ConvId
   return (
     <Modal title={c.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'} onClose={onClose}>
       <div className="flex flex-col items-center gap-2 text-center">
-        <Avatar name={title} userId={c.peer} hasAvatar={ct?.hasAvatar} group={c.type === 'group'} size={96} version={ct?.updated} />
+        <Avatar name={title} userId={c.peer} hasAvatar={ct?.hasAvatar} group={c.type === 'group'} size={96} version={ct?.avatarV} />
         <h3 className="text-xl font-semibold">{title}</h3>
         {ct && <p className="text-sm text-muted">@{ct.username}</p>}
         {ct?.about && <p className="max-w-xs text-sm">{ct.about}</p>}
@@ -56,7 +56,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen }: { convId: ConvId
           <div className="-mx-5">
             {(c.members ?? []).map((m) => { const mc = e.contacts.get(m); const me = m === e.account.userId; return (
               <div key={m} className="flex items-center gap-3 px-5 py-2">
-                <Avatar name={me ? e.account.displayName : mc?.displayName ?? '…'} userId={m} hasAvatar={mc?.hasAvatar} size={36} version={mc?.updated} />
+                <Avatar name={me ? e.account.displayName : mc?.displayName ?? '…'} userId={m} hasAvatar={mc?.hasAvatar} size={36} version={mc?.avatarV} />
                 <button className="min-w-0 flex-1 text-left" disabled={me} onClick={() => mc && void e.startDirect(mc.username).then((id) => { onClose(); onOpen(id); })}>
                   <div className="truncate text-sm font-medium">{me ? 'Siz' : mc?.displayName ?? '…'}</div>
                   {c.admins?.includes(m) && <div className="text-xs text-accent">Yönetici</div>}
@@ -88,7 +88,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen }: { convId: ConvId
           <div className="flex gap-2">
             <button className="btn-danger flex-1" onClick={() => void run(async () => {
               if (confirm === 'clear') await e.clearConv(convId);
-              if (confirm === 'delete') { await e.deleteConv(convId); onClose(); history.back(); }
+              if (confirm === 'delete') { onDeleted(); await e.deleteConv(convId); return; }
               if (confirm === 'leave') await e.updateGroup(convId, { leave: true });
               if (confirm === 'block') await e.setBlocked(c.peer!, true);
               setConfirm(null);

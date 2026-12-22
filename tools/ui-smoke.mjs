@@ -18,15 +18,15 @@ await A.page.screenshot({ path: `${out}/01-register.png` });
 await A.page.fill('#r-u', `alice_${suffix}`); await A.page.fill('#r-d', 'Alice Yılmaz');
 await A.page.fill('#r-p', 'alice-guclu-parola'); await A.page.fill('#r-c', 'alice-guclu-parola');
 await A.page.click('button:has-text("Hesap oluştur")');
-await A.page.waitForSelector('text=Bir sohbet seçin', { timeout: 30000 });
+await A.page.waitForSelector('text=Henüz sohbetiniz yok', { timeout: 30000 });
 
 const B = await user('bob', { width: 390, height: 844 });
 await B.page.fill('#r-u', `bob_${suffix}`); await B.page.fill('#r-d', 'Bob Demir');
 await B.page.fill('#r-p', 'bob-guclu-parola-1'); await B.page.fill('#r-c', 'bob-guclu-parola-1');
 await B.page.click('button:has-text("Hesap oluştur")');
-await B.page.waitForSelector('text=Henüz sohbet yok', { timeout: 30000 });
+await B.page.waitForSelector('text=Henüz sohbetiniz yok', { timeout: 30000 });
 
-await A.page.click('button[aria-label="Yeni sohbet"]');
+await A.page.click('button[aria-label="Yeni sohbet"]:visible');
 await A.page.fill('#nc-u', `bob_${suffix}`); await A.page.click('[role=dialog] button:text-is("Başlat")');
 await A.page.waitForSelector('textarea[aria-label="Mesaj"]');
 await A.page.fill('textarea[aria-label="Mesaj"]', 'Merhaba Bob! Bu mesaj uçtan uca şifreli 🔐 https://example.com');
@@ -40,22 +40,22 @@ await B.page.keyboard.press('Enter');
 await A.page.waitForSelector('text=Selam Alice, mesajın geldi.', { timeout: 15000 });
 await A.page.waitForSelector('[aria-label="okundu"]', { timeout: 15000 });
 // Dosya gönderimi
-await A.page.setInputFiles('input[type=file]', { name: 'not.txt', mimeType: 'text/plain', buffer: Buffer.from('gizli dosya içeriği') });
+await A.page.setInputFiles('input[type=file]:not([accept])', { name: 'not.txt', mimeType: 'text/plain', buffer: Buffer.from('gizli dosya içeriği') });
 await B.page.waitForSelector('text=not.txt', { timeout: 15000 });
 // Görsel
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAAV0lEQVR4Xu3RAQkAIQAEQTXKB7OtveRTLMJMgjt2fmePl62Xx/8cqClQU6CmQE2BmgI1BWoK1BSoKVBToKZATYGaAjUFagrUFKgpUFOgpkBNgZoCNQVqF95mAaVMQJu5AAAAAElFTkSuQmCC', 'base64');
-await A.page.setInputFiles('input[type=file]', { name: 'foto.png', mimeType: 'image/png', buffer: png });
-await B.page.waitForSelector('img[alt="foto.jpg"]', { timeout: 15000 }).catch(async (e) => { await B.page.screenshot({ path: out + '/fail-b.png' }); await A.page.screenshot({ path: out + '/fail-a.png' }); console.log('HATALAR:', errors.join('\n')); throw e; });
+await A.page.setInputFiles('input[type=file][accept]', { name: 'foto.png', mimeType: 'image/png', buffer: png });
+await B.page.waitForSelector('[aria-label="Fotoğrafı aç"] img:not(.blur-lg)', { timeout: 15000 }).catch(async (e) => { await B.page.screenshot({ path: out + '/fail-b.png' }); await A.page.screenshot({ path: out + '/fail-a.png' }); console.log('HATALAR:', errors.join('\n')); throw e; });
 await A.page.waitForTimeout(800);
 await A.page.screenshot({ path: `${out}/03-desktop-chat.png` });
 await B.page.screenshot({ path: `${out}/04-mobile-chat.png` });
 // Mesaj menüsü
-await B.page.locator('[aria-label="Mesaj seçenekleri"]').first().click();
+await B.page.locator('[data-mid] p:has-text("Merhaba Bob")').first().click({ button: 'right' });
 await B.page.screenshot({ path: `${out}/05-menu.png` });
 await B.page.click('button[aria-label="👍 tepkisi"]');
 await A.page.waitForSelector('text=👍', { timeout: 10000 });
 // Ayarlar / güvenlik
-await A.page.click('button[aria-label="Menü"]'); await A.page.click('text=Ayarlar');
+await A.page.click('button[aria-label="Menü"]'); await A.page.click('[role=menuitem]:has-text("Ayarlar")');
 await A.page.click('text=Güvenlik merkezi'); await A.page.waitForTimeout(300);
 await A.page.screenshot({ path: `${out}/06-security.png` });
 await A.page.click('[role=dialog] button[aria-label="Geri"]'); await A.page.click('text=Bağlı cihazlar'); await A.page.waitForTimeout(500);
@@ -68,7 +68,7 @@ await A.page.waitForSelector('[aria-label="Güvenlik numarası"]').catch(async (
 await A.page.screenshot({ path: `${out}/08-safety.png` });
 await A.page.keyboard.press('Escape');
 // Kilit
-await A.page.click('button[aria-label="Menü"]'); await A.page.click('text=Şimdi kilitle');
+await A.page.click('button[aria-label="Menü"]'); await A.page.click('[role=menuitem]:has-text("Kilitle")');
 await A.page.waitForSelector('text=Nexora kilitli');
 await A.page.fill('input[aria-label="Parola"]', 'yanlis'); await A.page.click('button:has-text("Kilidi aç")');
 await A.page.waitForSelector('text=Parola hatalı');
@@ -76,7 +76,7 @@ await A.page.fill('input[aria-label="Parola"]', 'alice-guclu-parola'); await A.p
 await A.page.waitForSelector('text=Bob Demir', { timeout: 20000 });
 await A.page.screenshot({ path: `${out}/09-unlocked.png` });
 // Grup
-await A.page.click('button[aria-label="Menü"]'); await A.page.click('text=Yeni grup');
+await A.page.click('button[aria-label="Menü"]'); await A.page.click('[role=menuitem]:has-text("Yeni grup")');
 await A.page.fill('#g-n', 'Nexora Ekibi'); await A.page.fill('#g-m', `bob_${suffix}`); await A.page.click('button:has-text("Ekle")');
 await A.page.waitForSelector(`text=@bob_${suffix}`); await A.page.click('button:has-text("Grubu oluştur")');
 await A.page.waitForSelector('textarea[aria-label="Mesaj"]');
@@ -94,7 +94,7 @@ await C.page.waitForSelector('img[alt="Cihaz eşleştirme QR kodu"]', { timeout:
 await C.page.screenshot({ path: `${out}/11-link-qr.png` });
 await C.page.click('summary:has-text("Kamera yok mu?")');
 const code = await C.page.inputValue('input[aria-label="Eşleştirme kodu"]');
-await A.page.click('button[aria-label="Menü"]'); await A.page.click('text=Ayarlar'); await A.page.click('text=Bağlı cihazlar');
+await A.page.click('button[aria-label="Menü"]'); await A.page.click('[role=menuitem]:has-text("Ayarlar")'); await A.page.click('text=Bağlı cihazlar');
 await A.page.click('button:has-text("Cihaz bağla")');
 await A.page.click('summary:has-text("Kodu elle gir")');
 await A.page.fill('input[aria-label="Kod"]', code); await A.page.click('[role=dialog] button:text-is("Tamam")');

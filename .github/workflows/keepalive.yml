@@ -1,0 +1,17 @@
+# Render ücretsiz katmanı 15 dk trafik olmazsa uykuya geçer ve ilk açılış ~50 sn sürer.
+# Bu iş her 10 dakikada veritabanına dokunmayan /v1/ping ucunu çağırarak servisi uyanık tutar.
+# Tek servis ayda en fazla ~744 saat çalışır; Render'ın 750 saatlik ücretsiz kotası içinde kalır.
+# İstemiyorsanız Actions sekmesinden bu iş akışını devre dışı bırakın.
+name: Keep alive
+on:
+  schedule: [{ cron: '*/10 * * * *' }]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 "${NEXORA_URL:-https://nexora-aky0.onrender.com}/v1/ping"
+        env:
+          NEXORA_URL: ${{ vars.NEXORA_URL }}

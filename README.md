@@ -26,7 +26,9 @@
 
 **Arayüz**
 - NEXORA markalı koyu, yüksek kontrastlı, mobil öncelikli tasarım; mobil, tablet ve masaüstü
-- Sanal listeleme, kod bölme, tembel yükleme, PWA (kurulabilir, çevrimdışı uygulama kabuğu)
+- Sanal listeleme, kod bölme, kriptografi kütüphanelerinin tembel yüklenmesi (ilk ekran ~80 KB), Brotli ön sıkıştırma, PWA
+- Mesaj gruplama ve balon kuyrukları, kaydırırken yüzen tarih, okunmamış mesaj ayırıcısı, en alta git düğmesi
+- Dokunmatik: sağa kaydırarak yanıtla, uzun basarak menü, çift dokunarak ❤️; gerçek dalga formlu sesli mesaj oynatıcı
 
 ## Mimari
 
@@ -120,6 +122,8 @@ Render'ın kendi ücretsiz Postgres'i 30 gün sonra silindiği için veritabanı
 2. [render.com](https://render.com) → **New → Blueprint** → bu depoyu seçin. `render.yaml` servisi otomatik tanımlar.
 3. Ortam değişkenlerine `DATABASE_URL` (Neon adresi) ve `ORIGIN` (ör. `https://nexora.onrender.com`) girin.
 4. Dağıtım bitince adrese gidin. `/v1/health` `{"ok":true}` dönmelidir.
+
+**Uyku sorunu:** `.github/workflows/keepalive.yml` her 10 dakikada veritabanına dokunmayan `/v1/ping` ucunu çağırır; böylece servis uyumaz ve Neon gereksiz yere uyanmaz. Farklı bir adres kullanıyorsanız depo ayarlarında `NEXORA_URL` değişkenini tanımlayın.
 
 **Ücretsiz katmanın gerçekleri:** Uygulama 15 dk kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürebilir. Neon'da 100 CU-saat, en küçük işlem boyutunda (0,25 CU) yaklaşık 400 aktif saat eder; sürekli kullanımda ay sonunda sınır dolabilir. Medya kotası bu yüzden `render.yaml` içinde 50 MB'tır.
 

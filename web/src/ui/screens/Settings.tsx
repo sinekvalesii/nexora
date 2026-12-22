@@ -1,5 +1,4 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import { useEngine } from '../useEngine';
 import { Avatar } from '../components/Avatar';
 import { ErrorText, Modal, Toggle } from '../components/Modal';
@@ -38,7 +37,7 @@ export default function Settings({ onClose, onLogout, onLock }: { onClose: () =>
         <div className="flex-1 overflow-y-auto safe-bottom">
           {sec === 'menu' && (<>
             <button className="row-btn py-4" onClick={() => setSec('profile')}>
-              <Avatar name={me?.displayName ?? e.account.displayName} userId={e.account.userId} hasAvatar={me?.hasAvatar} size={56} version={me?.v} />
+              <Avatar name={me?.displayName ?? e.account.displayName} userId={e.account.userId} hasAvatar={me?.hasAvatar} size={56} version={me?.avatarV} />
               <div className="min-w-0"><div className="truncate font-semibold">{me?.displayName ?? e.account.displayName}</div><div className="truncate text-sm text-muted">@{e.account.username}{me?.about ? ` · ${me.about}` : ''}</div></div>
             </button>
             <div className="border-t border-line">
@@ -168,7 +167,7 @@ function Security({ me, reload, onLogout }: { me: any; reload: () => Promise<voi
     setVerified(out);
   })(); }, [e]);
 
-  const startTotp = async () => { const r = await e.api.post('/v1/me/totp/setup'); setTotp({ secret: r.secret, qr: await QRCode.toDataURL(r.uri, { margin: 1, width: 200 }) }); };
+  const startTotp = async () => { const r = await e.api.post('/v1/me/totp/setup'); const { default: QRCode } = await import('qrcode'); setTotp({ secret: r.secret, qr: await QRCode.toDataURL(r.uri, { margin: 1, width: 200 }) }); };
   const enableTotp = async (x: FormEvent) => { x.preventDefault(); setErr(''); try { await e.api.post('/v1/me/totp/enable', { code }); setTotp(null); setCode(''); await reload(); toast('İki aşamalı doğrulama açıldı'); } catch (er: any) { setErr(er.message); } };
   const changePw = async (x: FormEvent) => {
     x.preventDefault(); setErr('');

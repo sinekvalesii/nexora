@@ -6,6 +6,7 @@ export interface Attachment {
   kind: 'image' | 'video' | 'audio' | 'file';
   width?: number; height?: number; duration?: number;
   thumb?: string; // küçük önizleme (data URL, mesajın içinde şifreli taşınır)
+  waveform?: number[]; // sesli mesaj dalga formu (0-31 arası 48 değer)
 }
 
 export interface ReplyRef { id: string; author: string; preview: string }
@@ -32,7 +33,7 @@ export interface Conversation {
   draft?: string; identityAlert?: boolean;
 }
 
-export interface Contact { userId: string; username: string; displayName: string; about: string; hasAvatar: boolean; blocked?: boolean; updated: number }
+export interface Contact { userId: string; username: string; displayName: string; about: string; hasAvatar: boolean; avatarV?: number; blocked?: boolean; updated: number }
 
 export interface Account { userId: string; deviceId: number; username: string; displayName: string }
 

@@ -4,32 +4,63 @@
   --color-night: #0B1120;
   --color-panel: #111827;
   --color-card: #1F2937;
-  --color-line: #243042;
+  --color-raised: #172033;
+  --color-line: #1E293B;
   --color-accent: #22C55E;
   --color-accent-strong: #16A34A;
+  --color-own: #134D33;
+  --color-own-strong: #0F3F2A;
   --color-ink: #F9FAFB;
   --color-muted: #9CA3AF;
+  --color-faint: #6B7280;
   --color-danger: #F87171;
   --color-warn: #FBBF24;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --color-read: #53BDEB;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+  --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+:root { --app-h: 100dvh; color-scheme: dark; }
 html, body, #root { height: 100%; }
-body { @apply bg-night text-ink font-sans antialiased; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
-* { scrollbar-width: thin; scrollbar-color: #243042 transparent; }
+body { @apply bg-night text-ink font-sans antialiased; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; text-rendering: optimizeLegibility; font-size: 15px; }
+* { scrollbar-width: thin; scrollbar-color: #2A3547 transparent; }
 ::selection { background: rgb(34 197 94 / 0.35); }
+button { cursor: pointer; -webkit-touch-callout: none; }
+.tabular { font-variant-numeric: tabular-nums; }
 
-@utility focus-ring { @apply outline-none focus-visible:ring-2 focus-visible:ring-accent/70; }
-@utility btn { @apply focus-ring inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none; }
-@utility btn-primary { @apply btn bg-accent text-night hover:bg-accent-strong; }
-@utility btn-ghost { @apply btn bg-transparent text-ink hover:bg-card; }
-@utility btn-danger { @apply btn bg-danger/15 text-danger hover:bg-danger/25; }
-@utility icon-btn { @apply focus-ring inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-card hover:text-ink transition-colors; }
-@utility input { @apply focus-ring w-full rounded-lg border border-line bg-panel px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-accent/60; }
-@utility label { @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-muted; }
-@utility card { @apply rounded-xl border border-line bg-panel; }
-@utility row-btn { @apply focus-ring flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-card/60 transition-colors; }
-.shield { filter: blur(14px); }
+@utility focus-ring { @apply outline-none focus-visible:ring-2 focus-visible:ring-accent/60; }
+@utility btn { @apply focus-ring inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-[15px] font-medium transition-colors duration-150 disabled:opacity-50 disabled:pointer-events-none; }
+@utility btn-primary { @apply btn bg-accent text-night hover:bg-accent-strong active:bg-accent-strong; }
+@utility btn-ghost { @apply btn bg-transparent text-ink hover:bg-white/5; }
+@utility btn-danger { @apply btn bg-danger/12 text-danger hover:bg-danger/20; }
+@utility icon-btn { @apply focus-ring inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-150 hover:bg-white/6 hover:text-ink active:bg-white/10; }
+/* iOS Safari, 16px altındaki alanlarda odaklanınca sayfayı yakınlaştırır: mobilde 16px */
+@utility input { @apply focus-ring w-full rounded-lg border border-transparent bg-card px-3.5 py-2.5 text-[16px] text-ink placeholder:text-faint transition-colors sm:text-[15px] focus:border-accent/50; }
+@utility label { @apply mb-1.5 block text-[13px] font-medium text-accent; }
+@utility card { @apply rounded-xl bg-panel; }
+@utility row-btn { @apply focus-ring flex w-full items-center gap-4 px-5 py-3 text-left transition-colors duration-100 hover:bg-white/4 active:bg-white/6; }
 @utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
-@utility chat-bg { background-color: #0B1120; background-image: radial-gradient(rgb(255 255 255 / 0.025) 1px, transparent 1px); background-size: 22px 22px; }
-.shield-on #root { filter: blur(14px); }
+@utility safe-top { padding-top: env(safe-area-inset-top); }
+@utility chat-bg {
+  background-color: #0B1120;
+  background-image: url('/pattern.svg');
+  background-size: 420px 420px;
+}
+
+.app-h { height: var(--app-h); }
+.shield-on #root { filter: blur(16px); }
+
+@keyframes pop-in { from { opacity: 0; transform: scale(0.96) translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@utility anim-pop { animation: pop-in 160ms var(--ease-out-soft); transform-origin: top; }
+@utility anim-fade { animation: fade-in 140ms ease-out; }
+@utility anim-sheet { animation: sheet-up 220ms var(--ease-out-soft); }
+@utility anim-msg { animation: msg-in 180ms var(--ease-out-soft); }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: 1ms !important; } }
+
+/* Mesaj balonu kuyrukları */
+.tail-in::before, .tail-out::before { content: ''; position: absolute; top: 0; width: 8px; height: 13px; }
+.tail-in::before { left: -8px; background: #1F2937; clip-path: polygon(100% 0, 0 0, 100% 100%); border-top-left-radius: 2px; }
+.tail-out::before { right: -8px; background: #134D33; clip-path: polygon(0 0, 100% 0, 0 100%); border-top-right-radius: 2px; }

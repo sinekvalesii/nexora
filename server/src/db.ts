@@ -15,6 +15,7 @@ export function createPool(url: string): Db {
 const MIGRATIONS: string[] = [
   readFileSync(join(here, 'schema.sql'), 'utf8'),
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS next_device_id INT NOT NULL DEFAULT 2;`,
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_v INT NOT NULL DEFAULT 0;`,
 ];
 
 export async function migrate(db: Db): Promise<void> {

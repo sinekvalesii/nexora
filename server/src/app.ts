@@ -163,7 +163,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     await c.query(`INSERT INTO prekeys (user_id, device_id, key_id, pub) VALUES ${ph.join(',')} ON CONFLICT DO NOTHING`, vals);
   }
 
-  const publicUser = (u: any) => ({ id: u.id, username: u.username, displayName: u.display_name, about: u.about, hasAvatar: !!u.avatar_type, identityKey: u.identity_key });
+  const publicUser = (u: any) => ({ id: u.id, username: u.username, displayName: u.display_name, about: u.about, hasAvatar: !!u.avatar_type, avatarV: u.avatar_v ?? 0, identityKey: u.identity_key });
 
   // ================= KİMLİK DOĞRULAMA =================
   app.post('/v1/auth/register', strict, async (req, reply) => {
@@ -417,7 +417,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const id = uuidSchema.parse((req.params as any).id);
     const { rows } = await db.query('SELECT avatar, avatar_type FROM users WHERE id=$1', [id]);
     if (!rows[0]?.avatar) return reply.code(404).send({ error: 'not_found', message: 'Fotoğraf yok' });
-    reply.header('content-type', rows[0].avatar_type).header('cache-control', 'private, max-age=300').header('content-security-policy', "default-src 'none'; sandbox");
+    reply.header('content-type', rows[0].avatar_type).header('cache-control', 'private, max-age=31536000, immutable').header('content-security-policy', "default-src 'none'; sandbox");
     return reply.send(rows[0].avatar);
   });
   app.patch('/v1/me', authed, async (req) => {
@@ -430,11 +430,11 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const buf = req.body as Buffer;
     const type = Buffer.isBuffer(buf) ? sniffImage(buf) : null;
     if (!type) return reply.code(415).send({ error: 'unsupported', message: 'Yalnızca PNG, JPEG veya WEBP' });
-    await db.query('UPDATE users SET avatar=$2, avatar_type=$3 WHERE id=$1', [req.auth!.userId, buf, type]);
+    await db.query('UPDATE users SET avatar=$2, avatar_type=$3, avatar_v=avatar_v+1 WHERE id=$1', [req.auth!.userId, buf, type]);
     return { ok: true };
   });
   app.delete('/v1/me/avatar', authed, async (req) => {
-    await db.query('UPDATE users SET avatar=NULL, avatar_type=NULL WHERE id=$1', [req.auth!.userId]);
+    await db.query('UPDATE users SET avatar=NULL, avatar_type=NULL, avatar_v=avatar_v+1 WHERE id=$1', [req.auth!.userId]);
     return { ok: true };
   });
   app.post('/v1/me/password', { ...authed, ...strict }, async (req, reply) => {
@@ -505,6 +505,8 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
   });
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { ok: true }; });
+  // Veritabanına dokunmayan hafif uyanık tutma ucu (Neon'u gereksiz yere uyandırmaz)
+  app.get('/v1/ping', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (_req, reply) => { reply.header('cache-control', 'no-store'); return { ok: true }; });
 
   // ================= WEBSOCKET =================
   const hub = createHub(db, app, cfg.pubsub ?? 'memory');
@@ -515,7 +517,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
 
   // ---- Tek origin: derlenmiş istemciyi sun ----
   if (cfg.webDist && existsSync(cfg.webDist)) {
-    await app.register(fastifyStatic, { root: cfg.webDist, wildcard: true, setHeaders: (res, path) => {
+    await app.register(fastifyStatic, { root: cfg.webDist, wildcard: true, preCompressed: true, setHeaders: (res, path) => {
       if (/\/assets\//.test(path)) res.header('cache-control', 'public, max-age=31536000, immutable');
       else res.header('cache-control', 'no-cache');
     } });

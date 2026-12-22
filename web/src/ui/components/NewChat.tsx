@@ -3,9 +3,9 @@ import { useEngine } from '../useEngine';
 import type { ConvId } from '../../core/types';
 import { ErrorText, Modal } from './Modal';
 import { Avatar } from './Avatar';
-import { IcClose } from './icons';
+import { IcClose, IcGroup } from './icons';
 
-export function NewChat({ onClose, onOpen }: { onClose: () => void; onOpen: (id: ConvId) => void }) {
+export function NewChat({ onClose, onOpen, onGroup }: { onClose: () => void; onOpen: (id: ConvId) => void; onGroup?: () => void }) {
   const e = useEngine();
   const [u, setU] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const submit = async (ev: FormEvent) => {
@@ -22,10 +22,11 @@ export function NewChat({ onClose, onOpen }: { onClose: () => void; onOpen: (id:
         <p className="text-xs text-muted">Gizliliğiniz için kullanıcı dizini yoktur; kişiyi tam kullanıcı adıyla bulursunuz.</p>
         <ErrorText>{err}</ErrorText>
       </form>
-      {recent.length > 0 && <div className="-mx-5 mt-5 border-t border-line pt-3">
+      {onGroup && <button className="row-btn -mx-5 mt-4 w-[calc(100%+2.5rem)] gap-4" onClick={onGroup}><span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-night"><IcGroup size={20} /></span><span className="text-[15.5px]">Yeni grup</span></button>}
+      {recent.length > 0 && <div className="-mx-5 mt-3 border-t border-line pt-3">
         <p className="label px-5">Kişiler</p>
         {recent.map((c) => <button key={c.userId} className="row-btn" onClick={() => void e.startDirect(c.username).then(onOpen)}>
-          <Avatar name={c.displayName} userId={c.userId} hasAvatar={c.hasAvatar} size={40} version={c.updated} />
+          <Avatar name={c.displayName} userId={c.userId} hasAvatar={c.hasAvatar} size={40} version={c.avatarV} />
           <div className="min-w-0"><div className="truncate text-sm font-medium">{c.displayName}</div><div className="truncate text-xs text-muted">@{c.username}</div></div></button>)}
       </div>}
     </Modal>

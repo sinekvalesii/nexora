@@ -1,22 +1,21 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import type { Api } from '../../lib/api';
-import * as A from '../../core/account';
+const loadA = () => import('../../core/account');
 import type { Engine } from '../../core/engine';
 import { Wordmark } from '../components/Logo';
 import { ErrorText } from '../components/Modal';
-import { IcAlert, IcLock, IcQr, IcShield } from '../components/icons';
+import { IcAlert, IcLock, IcQr } from '../components/icons';
 
 type Tab = 'register' | 'login' | 'link';
 
 export function AuthScreen({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) {
   const [tab, setTab] = useState<Tab>('register');
   return (
-    <div className="flex min-h-full items-center justify-center p-4">
+    <div className="safe-top flex min-h-full items-center justify-center p-4">
       <div className="w-full max-w-md">
-        <div className="mb-8 flex flex-col items-center gap-3 text-center">
-          <Wordmark />
-          <p className="text-sm text-muted">Uçtan uca şifreli mesajlaşma. Mesajlarınızı yalnızca siz ve alıcınız okuyabilir.</p>
+        <div className="mb-7 flex flex-col items-center gap-4 text-center">
+          <Wordmark size={40} />
+          <p className="max-w-xs text-[14px] leading-relaxed text-muted">Telefon numarası gerekmez. Mesajlarınızı yalnızca siz ve konuştuğunuz kişi okuyabilir.</p>
         </div>
         <div className="card overflow-hidden">
           <div role="tablist" className="grid grid-cols-3 border-b border-line text-sm">
@@ -31,7 +30,6 @@ export function AuthScreen({ api, onReady }: { api: Api; onReady: (e: Engine) =>
             {tab === 'link' && <Link api={api} onReady={onReady} />}
           </div>
         </div>
-        <p className="mt-6 flex items-center justify-center gap-1.5 text-center text-xs text-muted"><IcShield size={14} /> Signal Protocol · X3DH · Double Ratchet · AES-256-GCM</p>
       </div>
     </div>
   );
@@ -45,7 +43,7 @@ function Register({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) 
     if (f.password !== f.confirm) return setErr('Parolalar eşleşmiyor');
     if (f.password.length < 10) return setErr('Parola en az 10 karakter olmalı');
     setBusy(true);
-    try { onReady(await A.register(api, { username: f.username, displayName: f.displayName || f.username, password: f.password })); }
+    try { const A = await loadA(); onReady(await A.register(api, { username: f.username, displayName: f.displayName || f.username, password: f.password })); }
     catch (x: any) { setErr(x.message); } finally { setBusy(false); }
   };
   return (
@@ -58,7 +56,7 @@ function Register({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) 
         <input id="r-p" className="input" type="password" autoComplete="new-password" required minLength={10} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
       <div><label className="label" htmlFor="r-c">Parola (tekrar)</label>
         <input id="r-c" className="input" type="password" autoComplete="new-password" required value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></div>
-      <p className="text-xs text-muted">Parolanız bu cihazdaki şifreli kasayı da açar. Telefon numarası veya e-posta istenmez.</p>
+      <p className="text-xs text-muted">Bu parola, bu cihazdaki mesajlarınızı da korur. Unutursanız kurtarılamaz.</p>
       <ErrorText>{err}</ErrorText>
       <button className="btn-primary w-full" disabled={busy}>{busy ? 'Anahtarlar oluşturuluyor…' : 'Hesap oluştur'}</button>
     </form>
@@ -73,7 +71,7 @@ function Login({ api, onReady, onLink }: { api: Api; onReady: (e: Engine) => voi
   const run = (fn: () => Promise<void>) => async (e: FormEvent) => { e.preventDefault(); setErr(''); setBusy(true); try { await fn(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); } };
 
   if (step === 'cred') return (
-    <form onSubmit={run(async () => { const r = await A.loginStart(api, f.username, f.password); setPending(r.pendingToken); setStep(r.totpRequired ? 'totp' : 'confirm'); })} className="space-y-4">
+    <form onSubmit={run(async () => { const A = await loadA(); const r = await A.loginStart(api, f.username, f.password); setPending(r.pendingToken); setStep(r.totpRequired ? 'totp' : 'confirm'); })} className="space-y-4">
       <div className="flex gap-3 rounded-lg border border-line bg-card/50 p-3 text-xs text-muted">
         <IcQr className="mt-0.5 shrink-0 text-accent" />
         <span>Hesabınız başka bir cihazda açıksa <button type="button" onClick={onLink} className="font-semibold text-accent hover:underline">cihaz bağlayın</button>. Parola ile giriş, telefonunuzu kaybettiğinizde içindir.</span>
@@ -85,7 +83,7 @@ function Login({ api, onReady, onLink }: { api: Api; onReady: (e: Engine) => voi
     </form>
   );
   if (step === 'totp') return (
-    <form onSubmit={run(async () => { await A.loginTotp(api, pending, f.code); setStep('confirm'); })} className="space-y-4">
+    <form onSubmit={run(async () => { const A = await loadA(); await A.loginTotp(api, pending, f.code); setStep('confirm'); })} className="space-y-4">
       <p className="text-sm text-muted">Kimlik doğrulayıcı uygulamanızdaki 6 haneli kodu girin.</p>
       <input className="input text-center text-2xl tracking-[0.5em]" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.replace(/\D/g, '') })} />
       <ErrorText>{err}</ErrorText>
@@ -93,7 +91,7 @@ function Login({ api, onReady, onLink }: { api: Api; onReady: (e: Engine) => voi
     </form>
   );
   return (
-    <form onSubmit={run(async () => onReady(await A.loginResetIdentity(api, pending, f.username, f.password)))} className="space-y-4">
+    <form onSubmit={run(async () => { const A = await loadA(); onReady(await A.loginResetIdentity(api, pending, f.username, f.password)); })} className="space-y-4">
       <div className="flex gap-3 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
         <IcAlert className="mt-0.5 shrink-0 text-warn" />
         <div className="space-y-1.5">
@@ -123,6 +121,7 @@ function Link({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) {
     if (pass.a !== pass.b) return setErr('Parolalar eşleşmiyor');
     setStarted(true); abort.current = new AbortController();
     try {
+      const [A, { default: QRCode }] = await Promise.all([loadA(), import('qrcode')]);
       const engine = await A.linkAsNewDevice(api, pass.a, async (s) => { setRaw(s); setQr(await QRCode.toDataURL(s, { margin: 1, width: 280, errorCorrectionLevel: 'M', color: { dark: '#0B1120', light: '#F9FAFB' } })); }, abort.current.signal);
       onReady(engine);
     } catch (x: any) { setErr(x.message); setStarted(false); setQr(''); }

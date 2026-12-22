@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Api, browserTransport, ApiError } from '../lib/api';
 import { Vault } from '../crypto/vault';
-import * as A from '../core/account';
+const loadAccount = () => import('../core/account');
 import type { Engine } from '../core/engine';
 import { EngineCtx } from './useEngine';
 import { AuthScreen } from './screens/Auth';
@@ -16,7 +16,14 @@ export function App() {
   const api = useMemo(() => new Api(browserTransport()), []);
   const [phase, setPhase] = useState<Phase>({ k: 'boot' });
 
-  useEffect(() => { Vault.exists().then((e) => setPhase(e ? { k: 'locked' } : { k: 'auth' })).catch(() => setPhase({ k: 'auth' })); }, []);
+  useEffect(() => {
+    Vault.exists().then((e) => setPhase(e ? { k: 'locked' } : { k: 'auth' })).catch(() => setPhase({ k: 'auth' }));
+    // Kriptografi modüllerini ilk ekran çizildikten sonra arka planda önceden yükle
+    const idle = (window as any).requestIdleCallback ?? ((f: () => void) => setTimeout(f, 300));
+    idle(() => { void loadAccount(); void import('../crypto/vault').then((m) => m.loadSodium()); void import('./screens/Main'); });
+    // Uykudaki ücretsiz sunucuyu kullanıcı parolasını yazarken uyandır
+    void fetch('/v1/ping', { cache: 'no-store' }).catch(() => {});
+  }, []);
 
   const ready = useCallback(async (engine: Engine) => {
     engine.onKicked = () => { engine.stop(); engine.vault.lock(); setPhase({ k: 'locked', expired: true, error: 'Bu cihazın bağlantısı kaldırıldı veya oturum sona erdi.' }); };
@@ -29,7 +36,7 @@ export function App() {
   }, []);
 
   const unlock = async (pass: string) => {
-    try { await ready(await A.unlock(api, pass)); }
+    try { const A = await loadAccount(); await ready(await A.unlock(api, pass)); }
     catch (e: any) {
       if (e instanceof ApiError && e.status === 401) setPhase({ k: 'locked', expired: true, error: 'Oturum sona erdi. Bu cihazı yeniden bağlamanız gerekiyor.' });
       else throw e;

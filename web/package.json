@@ -4,7 +4,7 @@
   "description": "",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node scripts/compress.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc"

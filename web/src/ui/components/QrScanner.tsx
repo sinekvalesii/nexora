@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import jsQR from 'jsqr';
 
 /** Kamera ile QR tarama (BarcodeDetector varsa onu, yoksa jsQR kullanır). Kamera yoksa metin girişi sunar. */
 export function QrScanner({ onResult, hint }: { onResult: (s: string) => void; hint?: string }) {
@@ -15,6 +14,7 @@ export function QrScanner({ onResult, hint }: { onResult: (s: string) => void; h
     const detector = Detector ? new Detector({ formats: ['qr_code'] }) : null;
     (async () => {
       try {
+        const jsQR = detector ? null : (await import('jsqr')).default;
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
         if (!alive || !video.current) return;
         video.current.srcObject = stream; await video.current.play();
@@ -27,7 +27,7 @@ export function QrScanner({ onResult, hint }: { onResult: (s: string) => void; h
             else {
               const w = 480, h = Math.round((v.videoHeight / v.videoWidth) * 480) || 360;
               canvas.width = w; canvas.height = h; ctx.drawImage(v, 0, 0, w, h);
-              text = jsQR(ctx.getImageData(0, 0, w, h).data, w, h)?.data ?? null;
+              text = jsQR!(ctx.getImageData(0, 0, w, h).data, w, h)?.data ?? null;
             }
             if (text) { done.current = true; onResult(text); return; }
           }

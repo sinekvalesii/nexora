@@ -202,13 +202,14 @@ export class Engine {
   /** Bir hedefe (kişi veya grup) içerik gönder ve kendi diğer cihazlarıma kopyasını ilet. */
   private async deliver(dest: Dest, c: Content, opts: { online?: boolean; sync?: boolean } = {}) {
     const recipients = dest.type === 'direct' ? [dest.userId] : (this.convs.get(convOf(dest))?.members ?? []).filter((m) => m !== this.account.userId);
+    const targets = recipients.filter((r) => !this.blocked.has(r));
     const errors: unknown[] = [];
-    for (const r of recipients) {
-      if (this.blocked.has(r)) continue;
-      try { await this.sendContent(r, c, opts.online); } catch (e) { errors.push(e); }
-    }
-    if (opts.sync !== false && !opts.online) await this.sendToSelf({ kind: 'sent', dest, content: c }).catch(() => {});
-    if (errors.length && errors.length === recipients.length) throw errors[0];
+    // Alıcılar ve kendi diğer cihazlarım paralel şifrelenip gönderilir (en fazla 6 eşzamanlı)
+    const jobs: (() => Promise<void>)[] = targets.map((r) => () => this.sendContent(r, c, opts.online).catch((e) => { errors.push(e); }));
+    if (opts.sync !== false && !opts.online) jobs.push(() => this.sendToSelf({ kind: 'sent', dest, content: c }).catch(() => {}));
+    let i = 0;
+    await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, async () => { while (i < jobs.length) await jobs[i++](); }));
+    if (errors.length && errors.length === targets.length) throw errors[0];
   }
 
   // ---------------- gelen içerik ----------------
@@ -368,7 +369,7 @@ export class Engine {
     if (c && Date.now() - c.updated < 3600_000) return c;
     try {
       const u = await this.api.get(`/v1/users/${userId}`);
-      const ct: Contact = { userId, username: u.username, displayName: u.displayName, about: u.about, hasAvatar: u.hasAvatar, blocked: this.blocked.has(userId), updated: Date.now() };
+      const ct: Contact = { userId, username: u.username, displayName: u.displayName, about: u.about, hasAvatar: u.hasAvatar, avatarV: u.avatarV, blocked: this.blocked.has(userId), updated: Date.now() };
       this.contacts.set(userId, ct); await this.vault.put(`contact:${userId}`, ct); this.emit();
       return ct;
     } catch { return c ?? { userId, username: '', displayName: 'Bilinmeyen kişi', about: '', hasAvatar: false, updated: 0 }; }
@@ -396,8 +397,9 @@ export class Engine {
     const conv = this.convs.get(m.convId);
     if (conv) {
       if (m.ts >= conv.lastTs || !conv.lastPreview) { conv.lastTs = m.ts; conv.lastPreview = this.previewOf(m); conv.lastAuthor = m.author; }
-      if (incoming && !m.system && this.activeConv !== m.convId) conv.unread++;
-      if (incoming && this.activeConv === m.convId && !m.system) void this.markRead(m.convId);
+      const seenNow = incoming && this.activeConv === m.convId && this.isVisible();
+      if (incoming && !m.system && !seenNow) conv.unread++;
+      if (seenNow && !m.system) void this.markRead(m.convId);
       if (conv.archived && incoming && !conv.muted) conv.archived = false;
       await this.saveConv(conv);
     }
@@ -434,11 +436,23 @@ export class Engine {
   }
 
   activeConv: ConvId | null = null;
+  /** Sohbet açıldığında okunmamış mesaj ayırıcısı için: ilk okunmamış mesajın zamanı */
+  unreadFrom = new Map<ConvId, number>();
+  isVisible = () => typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus());
   async openConv(convId: ConvId | null) {
     this.activeConv = convId;
-    if (convId) { await this.loadMessages(convId); await this.markRead(convId); }
+    if (convId) {
+      const list = await this.loadMessages(convId);
+      const n = this.convs.get(convId)?.unread ?? 0;
+      const incoming = list.filter((m) => m.author !== this.account.userId && !m.system);
+      if (n > 0 && incoming.length) this.unreadFrom.set(convId, incoming[Math.max(0, incoming.length - n)].ts);
+      else this.unreadFrom.delete(convId);
+      if (this.isVisible()) await this.markRead(convId);
+    }
     this.emit();
   }
+  /** Sekme tekrar görünür olduğunda açık sohbeti okundu yap */
+  onVisible() { if (this.activeConv && this.isVisible()) void this.markRead(this.activeConv); }
 
   async markRead(convId: ConvId) {
     const conv = this.convs.get(convId); if (!conv) return;
@@ -460,7 +474,7 @@ export class Engine {
   async startDirect(username: string): Promise<ConvId> {
     const u = await this.api.get(`/v1/users/by-username/${encodeURIComponent(username.trim().toLowerCase().replace(/^@/, ''))}`);
     if (u.id === this.account.userId) throw new Error('Kendinize mesaj gönderemezsiniz');
-    const ct: Contact = { userId: u.id, username: u.username, displayName: u.displayName, about: u.about, hasAvatar: u.hasAvatar, updated: Date.now() };
+    const ct: Contact = { userId: u.id, username: u.username, displayName: u.displayName, about: u.about, hasAvatar: u.hasAvatar, avatarV: u.avatarV, updated: Date.now() };
     this.contacts.set(u.id, ct); await this.vault.put(`contact:${u.id}`, ct);
     const conv = await this.ensureDirect(u.id);
     return conv.id;
@@ -623,7 +637,7 @@ export class Engine {
     for (const u of usernames) {
       const r = await this.api.get(`/v1/users/by-username/${encodeURIComponent(u.trim().toLowerCase().replace(/^@/, ''))}`);
       if (!members.includes(r.id)) members.push(r.id);
-      const ct: Contact = { userId: r.id, username: r.username, displayName: r.displayName, about: r.about, hasAvatar: r.hasAvatar, updated: Date.now() };
+      const ct: Contact = { userId: r.id, username: r.username, displayName: r.displayName, about: r.about, hasAvatar: r.hasAvatar, avatarV: r.avatarV, updated: Date.now() };
       this.contacts.set(r.id, ct); await this.vault.put(`contact:${r.id}`, ct);
     }
     const groupId = randomId();
@@ -723,11 +737,13 @@ export class Engine {
   }
   private lastFullSweep = 0;
 
+  private allLoaded = false;
   // ---------------- arama ----------------
   async search(q: string, convId?: ConvId): Promise<Message[]> {
     const needle = q.trim().toLocaleLowerCase('tr');
     if (needle.length < 2) return [];
-    const all = convId ? await this.loadMessages(convId) : (await this.vault.list<Message>('msg:')).map((r) => r.value);
+    if (!convId && !this.allLoaded) { for (const id of this.convs.keys()) await this.loadMessages(id); this.allLoaded = true; }
+    const all = convId ? await this.loadMessages(convId) : [...this.messages.values()].flat();
     return all.filter((m) => !m.deleted && !m.system && (m.text?.toLocaleLowerCase('tr').includes(needle) || m.attachments?.some((a) => a.name.toLocaleLowerCase('tr').includes(needle))))
       .sort((a, b) => b.ts - a.ts).slice(0, 200);
   }

@@ -2,7 +2,12 @@
 // - Rastgele 256 bit ana anahtar her kaydı AES-256-GCM ile şifreler (AAD = kayıt adı).
 // - Ana anahtar, kullanıcının cihaz parolasından Argon2id ile türetilen anahtarla sarmalanır.
 // - Kilitlendiğinde ana anahtar bellekten atılır; veriler okunamaz hale gelir.
-import sodium from 'libsodium-wrappers-sumo';
+let sodiumP: Promise<typeof import('libsodium-wrappers-sumo')['default']> | null = null;
+/** libsodium (~190 KB) ilk ekranı yavaşlatmasın diye ilk kullanımda yüklenir */
+export function loadSodium() {
+  sodiumP ??= import('libsodium-wrappers-sumo').then(async (m) => { await m.default.ready; return m.default; });
+  return sodiumP;
+}
 import { Bytes, fromB64, randomBytes, toB64, utf8 } from '../lib/b64';
 
 const META = 'meta';
@@ -14,7 +19,7 @@ interface Meta { kdf: KdfParams; wrapped: string; iv: string; version: 1 }
 export const DEFAULT_KDF = { ops: 3, mem: 64 * 1024 * 1024 };
 
 export async function argon2id(passcode: string, salt: Uint8Array, ops: number, mem: number): Promise<Bytes> {
-  await sodium.ready;
+  const sodium = await loadSodium();
   return sodium.crypto_pwhash(32, passcode, salt, ops, mem, sodium.crypto_pwhash_ALG_ARGON2ID13) as Bytes;
 }
 
