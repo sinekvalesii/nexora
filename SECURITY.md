@@ -24,6 +24,12 @@ Hiçbir kriptografik temel öğe sıfırdan yazılmamıştır. Kendi yazdığım
 
 **Önemli:** Resmi `libsignal` (Rust) tarayıcıda çalışan bir paket olarak yayımlanmamaktadır. Kullanılan TypeScript kütüphanesi, Signal'in eski `libsignal-protocol-javascript` uygulamasının topluluk portudur ve **bağımsız denetimden geçmemiştir**. PQXDH (kuantum sonrası) ve Sesame'in tamamı uygulanmamıştır.
 
+## Durum, tek görüntüleme ve aramalar
+
+- **Durumlar** kişilere birebir Signal oturumları üzerinden ayrı ayrı şifrelenerek gönderilir; medya bir kez AES-256-GCM ile şifrelenip sunucuda en fazla 1 gün tutulur. Sunucu bir zarfın durum mu mesaj mı olduğunu ayırt edemez. Yalnızca birebir sohbetiniz olan kişilerden gelen durumlar kabul edilir.
+- **Tek görüntülemelik medya** alıcıda yalnızca bellekte çözülür, diske yazılmaz; görüntüleme bitince medya anahtarı iki tarafta da silinir. Şifreli blob sunucuda en fazla 14 gün kalır. Sınırlama: tarayıcılar ekran görüntüsünü veya başka bir cihazla fotoğraf çekilmesini engelleyemez; değiştirilmiş bir istemci medyayı saklayabilir.
+- **Aramalar** WebRTC DTLS-SRTP ile şifrelenir. SDP teklif/yanıtları (DTLS sertifika parmak izleri dahil) Signal Protocol ile şifreli iletildiği için sunucu veya ağ, kendi sertifikasını araya sokamaz. Varsayılan STUN sunucuları (Cloudflare, Google) IP adresinizi görür; TURN kullanılmazsa medya doğrudan eşler arasında akar ve karşı taraf IP adresinizi öğrenir. Grup aramaları yoktur.
+
 ## Sunucunun gördükleri / göremedikleri
 
 Sunucu **göremez:** mesaj metni, dosya/fotoğraf/ses içeriği, dosya adları ve türleri, yanıt/düzenleme/silme/tepki içerikleri, yazıyor göstergesi, okundu bilgisi, grup adı ve grup üyeliği, kaybolan mesaj ayarı, özel anahtarlar.

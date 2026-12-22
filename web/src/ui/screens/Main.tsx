@@ -5,10 +5,13 @@ import type { Conversation, ConvId, Message } from '../../core/types';
 import { Avatar } from '../components/Avatar';
 import { Logo } from '../components/Logo';
 import { listTime } from '../format';
-import { IcArchive, IcBack, IcCheck, IcGroup, IcLock, IcMore, IcMute, IcPin, IcSearch, IcSettings, IcEdit, IcClose } from '../components/icons';
+import { IcArchive, IcBack, IcCheck, IcGroup, IcStatus, IcChat, IcLock, IcMore, IcMute, IcPin, IcSearch, IcSettings, IcEdit, IcClose } from '../components/icons';
 import { ChatView } from '../components/ChatView';
 import { NewChat, NewGroup } from '../components/NewChat';
 import { notify } from '../notify';
+import { StatusList } from '../components/Status';
+import { CallScreen } from '../components/CallScreen';
+import { callsFor } from '../../core/calls';
 import { Toaster } from '../toast';
 import { Ticks } from '../components/Ticks';
 
@@ -21,11 +24,18 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
   const e = useEngine();
   const [active, setActive] = useState<ConvId | null>(null);
   const [panel, setPanel] = useState<null | 'settings' | 'new' | 'group'>(null);
-  const [archived, setArchived] = useState(false);
+  const [view, setView] = useState<'chats' | 'status' | 'archived'>('chats');
+  const unseenStatus = useMemo(() => e.statusGroups().recent.length, [e.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const [jump, setJump] = useState<string | undefined>();
 
   useEffect(() => {
     e.onNotify = (n) => notify(e, n, () => setActive(n.convId));
+    callsFor(e).onIncoming = (c) => {
+      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+        const nt = new Notification(e.settings.notificationPreview ? e.nameOf(c.peer) : 'Nexora', { body: c.video ? 'Gelen görüntülü arama' : 'Gelen sesli arama', tag: `call-${c.id}`, requireInteraction: true, icon: '/icon-192.png' });
+        nt.onclick = () => { window.focus(); nt.close(); };
+      }
+    };
     const vis = () => e.onVisible();
     document.addEventListener('visibilitychange', vis); window.addEventListener('focus', vis);
     return () => { e.onNotify = undefined; document.removeEventListener('visibilitychange', vis); window.removeEventListener('focus', vis); };
@@ -45,14 +55,33 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
   return (
     <div className="app-h flex overflow-hidden bg-night">
       <aside className={`${active ? "hidden md:flex" : "flex"} relative safe-top w-full flex-col border-r border-line bg-panel md:w-[380px] lg:w-[420px]`}>
-        {archived
-          ? <ArchiveList active={active} onOpen={open} onBack={() => setArchived(false)} />
-          : <Sidebar active={active} onOpen={open} onSettings={() => setPanel('settings')} onNew={() => setPanel('new')} onGroup={() => setPanel('group')} onLock={onLock} onArchived={() => setArchived(true)} />}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {view === 'archived' ? <ArchiveList active={active} onOpen={open} onBack={() => setView('chats')} />
+            : view === 'status' ? <StatusList onBack={() => setView('chats')} />
+            : <Sidebar active={active} onOpen={open} onSettings={() => setPanel('settings')} onNew={() => setPanel('new')} onGroup={() => setPanel('group')} onLock={onLock} onArchived={() => setView('archived')} onStatus={() => setView('status')} statusDot={unseenStatus > 0} />}
+        </div>
+        <nav className="safe-bottom flex shrink-0 border-t border-line bg-panel md:hidden" aria-label="Bölümler">
+          {([['chats', 'Sohbetler', IcChat], ['status', 'Durum', IcStatus]] as const).map(([k, l, Icon]) => {
+            const on = view === k || (k === 'chats' && view === 'archived');
+            const badge = k === 'chats' ? [...e.convs.values()].filter((c) => c.unread > 0 && !c.archived).length : 0;
+            return (
+              <button key={k} className="focus-ring flex flex-1 flex-col items-center gap-1 pb-2 pt-2.5 text-[12px]" onClick={() => setView(k)} aria-current={on ? 'page' : undefined}>
+                <span className={`relative flex h-8 w-16 items-center justify-center rounded-full transition-colors ${on ? 'bg-accent/20 text-ink' : 'text-muted'}`}>
+                  <Icon size={21} />
+                  {badge > 0 && <span className="absolute -top-1 right-2.5 min-w-[18px] rounded-full bg-accent px-1 text-center text-[11px] font-semibold leading-[18px] text-night">{badge}</span>}
+                  {k === 'status' && unseenStatus > 0 && <span className="absolute right-4 top-1 h-2 w-2 rounded-full bg-accent" />}
+                </span>
+                <span className={on ? 'font-medium text-ink' : 'text-muted'}>{l}</span>
+              </button>
+            );
+          })}
+        </nav>
       </aside>
       <main className={`${active ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col`}>
         {active && e.convs.has(active) ? <ChatView key={active} convId={active} jumpTo={jump} onBack={back} onOpen={open} onClosed={() => setActive(null)} /> : <Empty />}
       </main>
       <Toaster />
+      <CallScreen />
       {panel === 'new' && <NewChat onClose={() => setPanel(null)} onOpen={(id) => { setPanel(null); open(id); }} onGroup={() => setPanel('group')} />}
       {panel === 'group' && <NewGroup onClose={() => setPanel(null)} onOpen={(id) => { setPanel(null); open(id); }} />}
       {panel === 'settings' && <Suspense fallback={null}><Settings onClose={() => setPanel(null)} onLogout={onLogout} onLock={onLock} /></Suspense>}
@@ -76,7 +105,7 @@ function useTitle() {
   return (c: Conversation) => (c.type === 'group' ? c.name ?? 'Grup' : e.contacts.get(c.peer!)?.displayName ?? (c.peer ? 'Kişi' : ''));
 }
 
-function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchived }: { active: ConvId | null; onOpen: (id: ConvId, msg?: string) => void; onSettings: () => void; onNew: () => void; onGroup: () => void; onLock: () => void; onArchived: () => void }) {
+function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchived, onStatus, statusDot }: { active: ConvId | null; onOpen: (id: ConvId, msg?: string) => void; onSettings: () => void; onNew: () => void; onGroup: () => void; onLock: () => void; onArchived: () => void; onStatus: () => void; statusDot: boolean }) {
   const e = useEngine();
   const titleOf = useTitle();
   const [filter, setFilter] = useState<Filter>('all');
@@ -111,6 +140,7 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
       <header className="flex h-[60px] shrink-0 items-center justify-between gap-2 pl-5 pr-2.5">
         <h1 className="text-[22px] font-semibold tracking-[-0.01em]">Sohbetler</h1>
         <div className="flex items-center">
+          <button className="icon-btn relative hidden md:inline-flex" onClick={onStatus} aria-label="Durum" title="Durum"><IcStatus />{statusDot && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent" />}</button>
           <button className="icon-btn hidden md:inline-flex" onClick={onNew} aria-label="Yeni sohbet" title="Yeni sohbet"><IcEdit /></button>
           <div className="relative">
             <button className="icon-btn" onClick={() => setMenu(!menu)} aria-label="Menü" aria-expanded={menu}><IcMore /></button>
@@ -174,7 +204,7 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
           </div>
         )}
       </div>
-      <button onClick={onNew} aria-label="Yeni sohbet" className="focus-ring absolute bottom-[calc(20px+env(safe-area-inset-bottom))] right-5 z-10 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-night shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-transform active:scale-95 md:hidden"><IcEdit size={22} /></button>
+      <button onClick={onNew} aria-label="Yeni sohbet" className="focus-ring absolute bottom-5 right-5 z-10 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-night shadow-[0_6px_20px_rgba(0,0,0,0.45)] transition-transform active:scale-95 md:hidden"><IcEdit size={22} /></button>
     </>
   );
 }

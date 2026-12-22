@@ -11,6 +11,7 @@ import { dayLabel, lastSeen, sameDay, listTime } from '../format';
 import { IcAlert, IcBack, IcCopy, IcEdit, IcForward, IcLock, IcReply, IcSearch, IcTrash, IcClose, IcMore, IcTimer, IcMute, IcUser, IcShield } from './icons';
 import { toast, toastError } from '../toast';
 import { SafetyNumber } from './SafetyNumber';
+import { IcPhone, IcVideo, useCalls } from './CallScreen';
 
 const QUICK = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 const MORE_EMOJI = '🔥 👏 🎉 🤔 😍 😡 💯 ✅ 👀 🙌 🤝 😅 🥲 😎 🤩 💔 😴 🤯'.split(' ');
@@ -27,12 +28,15 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const [editing, setEditing] = useState<Message>();
   const [menu, setMenu] = useState<{ m: Message; rect: DOMRect } | null>(null);
   const [view, setView] = useState<string>();
+  const [once, setOnce] = useState<{ m: Message; url: string } | null>(null);
   const [info, setInfo] = useState(false);
   const [safety, setSafety] = useState(false);
   const [forward, setForward] = useState<Message>();
   const [search, setSearch] = useState<string | null>(null);
   const [hl, setHl] = useState<string | undefined>(jumpTo);
   const [headMenu, setHeadMenu] = useState(false);
+  const calls = useCalls();
+  const call = (video: boolean) => { if (conv.peer) void calls.start(conv.peer, video).catch(toastError); };
   const [unreadFrom] = useState(() => e.unreadFrom.get(convId));
 
   const rows = useMemo<Row[]>(() => {
@@ -105,6 +109,8 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const quickReact = useCallback((m: Message) => { void e.react(m, m.reactions?.[e.account.userId] === '❤️' ? '' : '❤️').catch(toastError); }, [e]);
   const retry = useCallback((m: Message) => { if (m.failReason === 'identity') setSafety(true); else void e.retry(m).catch(toastError); }, [e]);
   const onMenu = useCallback((m: Message, rect: DOMRect) => setMenu({ m, rect }), []);
+  const onViewOnce = useCallback((m: Message) => { void e.openViewOnce(m).then((b) => setOnce({ m, url: URL.createObjectURL(b) })).catch(toastError); }, [e]);
+  const closeOnce = () => { if (!once) return; URL.revokeObjectURL(once.url); void e.finishViewOnce(once.m); setOnce(null); };
   const doReply = useCallback((m: Message) => { setReply(m); setEditing(undefined); }, []);
 
   return (
@@ -119,13 +125,18 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
               <div className={`truncate text-[13px] leading-tight ${typingUsers.length ? 'text-accent' : 'text-muted'}`}>{status}</div>
             </div>
           </button>
-          <button className="icon-btn" onClick={() => setSearch(search === null ? '' : null)} aria-label="Sohbette ara"><IcSearch /></button>
+          {conv.type === 'direct' && conv.peer && !e.blocked.has(conv.peer) && <>
+            <button className="icon-btn" onClick={() => call(true)} aria-label="Görüntülü arama" disabled={!!calls.call}><IcVideo size={22} /></button>
+            <button className="icon-btn" onClick={() => call(false)} aria-label="Sesli arama" disabled={!!calls.call}><IcPhone size={20} /></button>
+          </>}
+          <button className="icon-btn hidden sm:inline-flex" onClick={() => setSearch(search === null ? '' : null)} aria-label="Sohbette ara"><IcSearch /></button>
           <div className="relative">
             <button className="icon-btn" onClick={() => setHeadMenu(!headMenu)} aria-label="Sohbet menüsü" aria-expanded={headMenu}><IcMore /></button>
             {headMenu && (<>
               <div className="fixed inset-0 z-20" onClick={() => setHeadMenu(false)} />
               <div className="anim-pop absolute right-0 top-11 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" onClick={() => setHeadMenu(false)}>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcUser size={19} className="text-muted" /> {conv.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'}</button>
+                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px] sm:hidden" onClick={() => setSearch('')}><IcSearch size={19} className="text-muted" /> Ara</button>
                 {conv.peer && <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setSafety(true)}><IcShield size={19} className="text-muted" /> Güvenlik numarası</button>}
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.setConvFlags(convId, { muted: !conv.muted })}><IcMute size={19} className="text-muted" /> {conv.muted ? 'Sesi aç' : 'Sessize al'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcTimer size={19} className="text-muted" /> Kaybolan mesajlar <span className="ml-auto text-xs text-faint">{TIMERS.find(([s]) => s === (conv.timer ?? 0))?.[1]}</span></button>
@@ -158,7 +169,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
                     <div className="my-2.5 bg-panel/70 py-1.5 text-center text-[12.5px] font-medium text-accent">{r.n} okunmamış mesaj</div>
                   ) : (
                     <Bubble m={r.m} mine={r.m.author === e.account.userId} author={e.nameOf(r.m.author)} showAuthor={r.showAuthor} first={r.first} last={r.last} isGroup={conv.type === 'group'}
-                      highlight={hl === r.m.id} onMenu={onMenu} onView={setView} onJump={setHl} onReply={doReply} onQuickReact={quickReact} onRetry={retry} />
+                      highlight={hl === r.m.id} onMenu={onMenu} onView={setView} onViewOnce={onViewOnce} onJump={setHl} onReply={doReply} onQuickReact={quickReact} onRetry={retry} />
                   )}
                 </div>
               );
@@ -183,6 +194,20 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
         onDeleteAll={() => act(() => e.deleteForEveryone(menu.m))}
         onDeleteMe={() => act(() => e.deleteForMe(menu.m))} />}
       {view && <ImageViewer url={view} onClose={() => setView(undefined)} />}
+      {once && (
+        <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-black" role="dialog" aria-label="Tek görüntülemelik medya" onContextMenu={(x) => x.preventDefault()}>
+          <div className="safe-top flex items-center justify-between p-2 text-white">
+            <span className="flex items-center gap-2 px-2 text-[14px]"><span className="flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[11px] font-bold">1</span> Tek görüntülemelik</span>
+            <button className="icon-btn text-white" onClick={closeOnce} aria-label="Kapat"><IcClose /></button>
+          </div>
+          <div className="flex min-h-0 flex-1 select-none items-center justify-center p-2 pb-10">
+            {once.m.attachments?.[0]?.kind === 'video'
+              ? <video src={once.url} autoPlay playsInline controls controlsList="nodownload noremoteplayback" disablePictureInPicture className="max-h-full max-w-full" onEnded={closeOnce} />
+              : <img src={once.url} alt="" draggable={false} className="pointer-events-none max-h-full max-w-full object-contain" />}
+          </div>
+          <p className="safe-bottom pb-4 text-center text-[12px] text-white/60">Kapattığınızda bu medya cihazınızdan silinir ve tekrar açılamaz.</p>
+        </div>
+      )}
       {info && <ConvInfo convId={convId} onClose={() => setInfo(false)} onSafety={() => { setInfo(false); setSafety(true); }} onOpen={onOpen} onDeleted={() => { setInfo(false); onClosed(); }} />}
       {safety && conv.peer && <SafetyNumber userId={conv.peer} onClose={() => setSafety(false)} />}
       {safety && conv.type === 'group' && <Modal title="Güvenlik" onClose={() => setSafety(false)}><p className="text-sm text-muted">Bir üyenin güvenlik numarası değişti. Üyeyle birebir sohbet açarak güvenlik numarasını doğrulayabilirsiniz.</p></Modal>}
@@ -251,7 +276,7 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
         <div className="anim-pop overflow-hidden rounded-xl bg-card py-1 shadow-[0_8px_30px_rgba(0,0,0,0.5)]" role="menu">
           {!confirm ? (<>
             {!m.deleted && <button className={item} onClick={onReply}><IcReply size={19} className="text-muted" /> Yanıtla</button>}
-            {!m.deleted && <button className={item} onClick={onForward}><IcForward size={19} className="text-muted" /> İlet</button>}
+            {!m.deleted && !m.viewOnce && <button className={item} onClick={onForward}><IcForward size={19} className="text-muted" /> İlet</button>}
             {m.text && !m.deleted && <button className={item} onClick={onCopy}><IcCopy size={19} className="text-muted" /> Kopyala</button>}
             {canEdit && <button className={item} onClick={onEdit}><IcEdit size={19} className="text-muted" /> Düzenle</button>}
             <button className={`${item} text-danger`} onClick={() => setConfirm(true)}><IcTrash size={19} /> Sil</button>

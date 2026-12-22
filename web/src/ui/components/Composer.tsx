@@ -14,7 +14,7 @@ const EMOJI: [string, string][] = [
   ['Nesneler', '🎉 🎊 🎂 🎁 🏆 ⚽ 🏀 ☕ 🍕 🍔 🍟 🍩 🍫 🍎 🌹 🌸 ☀️ 🌙 ⭐ ⚡ 🔥 💧 🌈 📷 🎵 🎧 📱 💻 ⌚ 🔑 🔒 💡 📌 ✏️ 📎 ✅ ❌ ⚠️ 💯 🚀 ✈️ 🚗 🏠'],
 ];
 
-async function prepareImage(f: File): Promise<{ blob: Blob; width: number; height: number; thumb: string }> {
+export async function prepareImage(f: File): Promise<{ blob: Blob; width: number; height: number; thumb: string }> {
   const bmp = await createImageBitmap(f);
   const scale = Math.min(1, 2048 / Math.max(bmp.width, bmp.height));
   const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
@@ -44,6 +44,7 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileDoc = useRef<HTMLInputElement>(null);
   const fileMedia = useRef<HTMLInputElement>(null);
+  const fileOnce = useRef<HTMLInputElement>(null);
   const textRef = useRef(text); textRef.current = text;
 
   // Mobilde sohbet açılınca klavye kendiliğinden açılmasın (WhatsApp davranışı); yanıt/düzenlemede odaklan
@@ -86,6 +87,20 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
       setText(''); onDone();
     } catch (x) { toastError(x); }
     finally { setBusy(''); if (fileDoc.current) fileDoc.current.value = ''; if (fileMedia.current) fileMedia.current.value = ''; }
+  };
+
+  // Tek görüntülemelik: alıcı bir kez açar; medya cihazlarda saklanmaz, sunucuda en fazla 14 gün şifreli durur
+  const sendOnce = async (f?: File) => {
+    setAttachMenu(false);
+    if (!f) return;
+    setBusy('Gönderiliyor…');
+    try {
+      const p = f.type.startsWith('image/') && f.type !== 'image/gif' ? await prepareImage(f).catch(() => null) : null;
+      const att = p
+        ? await e.uploadAttachment(p.blob, { mime: 'image/jpeg', name: 'foto.jpg', kind: 'image', width: p.width, height: p.height }, 14, true)
+        : await e.uploadAttachment(f, { mime: f.type || 'application/octet-stream', name: 'video', kind: f.type.startsWith('video/') ? 'video' : 'image' }, 14, true);
+      await e.sendViewOnce(convId, att); onDone();
+    } catch (x) { toastError(x); } finally { setBusy(''); if (fileOnce.current) fileOnce.current.value = ''; }
   };
 
   const startRec = async () => {
@@ -162,10 +177,12 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
         <div className="anim-pop absolute bottom-[calc(100%+6px)] left-2 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" style={{ transformOrigin: 'bottom left' }}>
           <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileDoc.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#7C5CFC]/20 text-[#A78BFA]"><IcFile size={17} /></span> Belge</button>
           <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileMedia.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2563EB]/20 text-[#60A5FA]"><IcImage size={17} /></span> Fotoğraf ve video</button>
+          <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileOnce.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-[13px] font-bold text-accent">1</span> Tek görüntülemelik</button>
         </div>
       </>)}
       <input ref={fileDoc} type="file" multiple hidden onChange={(x) => void attach(x.target.files)} />
       <input ref={fileMedia} type="file" multiple hidden accept="image/*,video/*" onChange={(x) => void attach(x.target.files)} />
+      <input ref={fileOnce} type="file" hidden accept="image/*,video/*" data-once onChange={(x) => void sendOnce(x.target.files?.[0])} />
       <div className="flex items-end gap-1.5 px-2 py-[7px]">
         {rec ? (
           <>

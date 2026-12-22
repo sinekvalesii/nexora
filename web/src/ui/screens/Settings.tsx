@@ -138,6 +138,7 @@ function Privacy({ me, reload }: { me: any; reload: () => Promise<void> }) {
         <Toggle label="Okundu bilgisi" hint="Kapalıysa okundu bilgisi göndermezsiniz." checked={s.readReceipts} onChange={(v) => void e.updateSettings({ readReceipts: v })} />
         <Toggle label="Yazıyor göstergesi" checked={s.typingIndicators} onChange={(v) => void e.updateSettings({ typingIndicators: v })} />
       </Section>
+      <StatusPrivacySection />
       <Section title="Kaybolan mesajlar">
         <label className="flex items-center justify-between gap-3 text-sm">Yeni sohbetler için varsayılan süre
           <select className="input w-auto py-1.5" value={s.defaultTimer} onChange={(x) => void e.updateSettings({ defaultTimer: Number(x.target.value) })}>{TIMERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
@@ -152,6 +153,34 @@ function Privacy({ me, reload }: { me: any; reload: () => Promise<void> }) {
         ))}
       </Section>
     </>
+  );
+}
+
+function StatusPrivacySection() {
+  const e = useEngine();
+  const p = e.settings.statusPrivacy;
+  const people = [...e.convs.values()].filter((c) => c.type === 'direct' && c.peer).map((c) => c.peer!);
+  const set = (np: typeof p) => void e.updateSettings({ statusPrivacy: np });
+  return (
+    <Section title="Durum gizliliği">
+      <p className="mb-2 text-xs text-muted">Durumlarınızı kimler görebilir? Değişiklik yeni paylaşacağınız durumlar için geçerlidir.</p>
+      {([['contacts', 'Kişilerim'], ['except', 'Kişilerim, şunlar hariç…'], ['only', 'Yalnızca şunlarla paylaş…']] as const).map(([k, l]) => (
+        <label key={k} className="flex cursor-pointer items-center gap-3 py-2 text-[15px]">
+          <input type="radio" name="sp" className="h-4 w-4 accent-[#22C55E]" checked={p.mode === k} onChange={() => set({ ...p, mode: k })} /> {l}
+        </label>
+      ))}
+      {p.mode !== 'contacts' && (
+        <div className="mt-2 max-h-60 overflow-y-auto rounded-lg bg-card/60 p-1">
+          {people.length === 0 && <p className="p-3 text-sm text-muted">Henüz kişiniz yok.</p>}
+          {people.map((u) => (
+            <label key={u} className="flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-[14.5px] hover:bg-white/5">
+              <input type="checkbox" className="h-4 w-4 accent-[#22C55E]" checked={p.list.includes(u)} onChange={(x) => set({ ...p, list: x.target.checked ? [...p.list, u] : p.list.filter((y) => y !== u) })} />
+              {e.nameOf(u)}
+            </label>
+          ))}
+        </div>
+      )}
+    </Section>
   );
 }
 

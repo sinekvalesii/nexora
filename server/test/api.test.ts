@@ -252,3 +252,17 @@ test('parola değişikliği diğer oturumları sonlandırır; hesap silme', asyn
   assert.equal((await a.req('DELETE', '/v1/me', { password: 'yepyeni-parola-456' })).status, 200);
   assert.equal((await ctx.db.query('SELECT 1 FROM users WHERE username=$1', [n])).rowCount, 0);
 });
+
+test('arama ICE yapılandırması oturum ister; medya saklama süresi sınırlanır', async () => {
+  assert.equal((await newClient().req('GET', '/v1/calls/ice')).status, 401);
+  const a = newClient(); await a.register(uname());
+  const ice = await a.req('GET', '/v1/calls/ice');
+  assert.equal(ice.status, 200); assert.ok(ice.json.iceServers.length >= 1);
+  const blob = Buffer.from(b64(200), 'base64');
+  const up = await a.req('POST', '/v1/media?ttl=1', blob, { 'content-type': 'application/octet-stream' });
+  const big = await a.req('POST', '/v1/media?ttl=9999', blob, { 'content-type': 'application/octet-stream' });
+  const { rows } = await ctx.db.query('SELECT id, extract(epoch from expires_at - created_at)/86400 AS d FROM media WHERE id = ANY($1::uuid[])', [[up.json.id, big.json.id]]);
+  const d = Object.fromEntries(rows.map((r: any) => [r.id, Number(r.d)]));
+  assert.ok(d[up.json.id] <= 1.01); assert.ok(d[big.json.id] <= 30.01);
+  assert.equal((await a.req('GET', '/v1/ping')).json.ok, true);
+});

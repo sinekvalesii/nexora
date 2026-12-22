@@ -27,6 +27,7 @@ export interface Config {
   pubsub?: 'memory' | 'postgres';   // tek örnek: memory (veritabanı boştayken uyuyabilir); çok örnek: postgres LISTEN/NOTIFY
   mediaQuotaBytes?: number;
   mediaTtlDays?: number;
+  iceServers?: { urls: string | string[]; username?: string; credential?: string }[];
 }
 
 interface Auth { userId: string; deviceId: number; csrf: string; tokenHash: string }
@@ -95,6 +96,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     referrerPolicy: { policy: 'no-referrer' },
     hsts: cfg.cookieSecure ? { maxAge: 63072000, includeSubDomains: true } : false,
   });
+  app.addHook('onSend', async (_req, reply) => { reply.header('permissions-policy', 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()'); });
   await app.register(rateLimit, { max: cfg.rateLimitMax ?? 600, timeWindow: '1 minute' });
   await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
 
@@ -388,7 +390,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const { rows } = await db.query('SELECT COALESCE(SUM(size),0)::bigint AS s FROM media WHERE owner_id=$1 AND expires_at > now()', [req.auth!.userId]);
     if (Number(rows[0].s) + buf.length > (cfg.mediaQuotaBytes ?? 100 * 1024 * 1024)) return reply.code(413).send({ error: 'quota', message: 'Depolama kotası doldu' });
     const id = randomUUID();
-    await db.query(`INSERT INTO media (id, owner_id, size, data, expires_at) VALUES ($1,$2,$3,$4, now() + make_interval(days => $5))`, [id, req.auth!.userId, buf.length, buf, cfg.mediaTtlDays ?? 30]);
+    await db.query(`INSERT INTO media (id, owner_id, size, data, expires_at) VALUES ($1,$2,$3,$4, now() + make_interval(days => $5))`, [id, req.auth!.userId, buf.length, buf, Math.min(cfg.mediaTtlDays ?? 30, Math.max(1, Number((req.query as any).ttl) || (cfg.mediaTtlDays ?? 30)))]);
     return { id };
   });
   app.get('/v1/media/:id', authed, async (req, reply) => {
@@ -504,6 +506,8 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  // WebRTC için STUN/TURN sunucuları. Ücretsiz STUN varsayılan; TURN isteğe bağlı (ICE_SERVERS ortam değişkeni, JSON)
+  app.get('/v1/calls/ice', authed, async () => ({ iceServers: cfg.iceServers ?? [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] }));
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { ok: true }; });
   // Veritabanına dokunmayan hafif uyanık tutma ucu (Neon'u gereksiz yere uyandırmaz)
   app.get('/v1/ping', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (_req, reply) => { reply.header('cache-control', 'no-store'); return { ok: true }; });

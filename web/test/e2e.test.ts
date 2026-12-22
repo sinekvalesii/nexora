@@ -180,6 +180,60 @@ describe('Nexora E2EE', () => {
     await alice.e.setTimer(convAB, 0);
   });
 
+  it('tek görüntülemelik medya: bir kez açılır, sonra anahtar her iki tarafta da silinir', async () => {
+    const plain = new TextEncoder().encode('TEK-SEFERLIK-' + 'z'.repeat(2000));
+    const att = await alice.e.uploadAttachment(new Blob([plain]), { mime: 'image/jpeg', name: 'x.jpg', kind: 'image', thumb: 'data:image/jpeg;base64,AAAA' }, 14, true);
+    expect(await alice.e.vault.get(`media:${att.mediaId}`)).toBeUndefined();
+    const m = await alice.e.sendViewOnce(convAB, att);
+    expect((await alice.e.getMessage(m!.id))!.attachments![0].key).toBe('');
+    await waitFor(async () => !!(await bob.e.getMessage(m!.id)));
+    const got = (await bob.e.getMessage(m!.id))!;
+    expect(got.viewOnce).toBe(true); expect(got.attachments![0].thumb).toBeUndefined();
+    await expect(alice.e.openViewOnce((await alice.e.getMessage(m!.id))!)).rejects.toThrow();
+    const blob = await bob.e.openViewOnce(got);
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(plain);
+    expect(await bob.e.vault.get(`media:${att.mediaId}`)).toBeUndefined(); // diske yazılmadı
+    await bob.e.finishViewOnce(got);
+    expect((await bob.e.getMessage(m!.id))!.attachments![0].key).toBe('');
+    await expect(bob.e.openViewOnce((await bob.e.getMessage(m!.id))!)).rejects.toThrow();
+    await waitFor(async () => !!(await alice.e.getMessage(m!.id))?.opened);
+    await expect(bob.e.forward((await bob.e.getMessage(m!.id))!, `d:${alice.e.account.userId}`)).rejects.toThrow(/iletilemez/);
+    expect(await allRowsText()).not.toContain('TEK-SEFERLIK');
+  });
+
+  it('durumlar: yalnızca kişilere şifreli gider, görüntüleyen bildirilir, silinir ve 24 saatte kaybolur', async () => {
+    const plain = new TextEncoder().encode('DURUM-FOTO-' + 'y'.repeat(3000));
+    const att = await alice.e.uploadStatusMedia(new Blob([plain]), { mime: 'image/jpeg', name: 'durum.jpg', kind: 'image' });
+    const { rows: med } = await db.query("SELECT extract(epoch from expires_at - created_at)/3600 AS h FROM media WHERE id=$1", [att.mediaId]);
+    expect(Number(med[0].h)).toBeLessThanOrEqual(24.1); // sunucuda en fazla 1 gün
+    const id1 = await alice.e.postStatus({ text: 'GIZLI-DURUM-metni', bg: 2 });
+    const id2 = await alice.e.postStatus({ attachment: att, caption: 'tatil' });
+    expect((await allRowsText())).not.toContain('GIZLI-DURUM');
+    expect((await allRowsText())).not.toContain('DURUM-FOTO');
+    await waitFor(() => bob.e.statuses.has(id1!) && bob.e.statuses.has(id2!));
+    expect(bob.e.statuses.get(id1!)!.text).toBe('GIZLI-DURUM-metni');
+    expect(new Uint8Array(await (await bob.e.fetchAttachment(bob.e.statuses.get(id2!)!.attachment!)).arrayBuffer())).toEqual(plain);
+    // Birebir sohbeti olmayan grup üyesi (carol) durumu almaz
+    await new Promise((r) => setTimeout(r, 600)); await carol.e.idle();
+    expect(carol.e.statuses.has(id1!)).toBe(false);
+    // Yabancıdan gelen sahte durum yok sayılır
+    await (carol.e as any).sendContent(bob.e.account.userId, { kind: 'status', id: 'sahte', ts: Date.now(), text: 'spam' });
+    await new Promise((r) => setTimeout(r, 600)); await bob.e.idle();
+    expect(bob.e.statuses.has('sahte')).toBe(false);
+    const g = bob.e.statusGroups();
+    expect(g.recent[0].author).toBe(alice.e.account.userId);
+    expect(g.recent[0].unseen).toBe(2);
+    await bob.e.markStatusSeen(id1!);
+    await waitFor(() => !!alice.e.statuses.get(id1!)?.viewers?.[bob.e.account.userId]);
+    await alice.e.deleteStatus(id2!);
+    await waitFor(() => !bob.e.statuses.has(id2!));
+    // 24 saat dolunca yerelden silinir
+    bob.e.statuses.get(id1!)!.expiresAt = Date.now() - 1;
+    await (bob.e as any).sweepExpired();
+    expect(bob.e.statuses.has(id1!)).toBe(false);
+    expect(await bob.e.vault.get(`status:${id1}`)).toBeUndefined();
+  });
+
   it('kimlik değişikliği: uyarı gösterilir; doğrulanmış kişide onay olmadan gönderim engellenir', async () => {
     const convAC = await alice.e.startDirect(carol.username);
     await alice.e.sendMessage(convAC, { text: 'merhaba carol' });

@@ -17,8 +17,9 @@ export interface Message {
   id: string; convId: ConvId; author: string; ts: number;
   text?: string; attachments?: Attachment[]; replyTo?: ReplyRef; forwarded?: boolean;
   edited?: number; deleted?: boolean; status?: MsgStatus; failReason?: string;
+  viewOnce?: boolean; opened?: number;          // tek görüntülemelik medya: açılma zamanı
   expiresAt?: number; expiresIn?: number;
-  system?: { kind: 'identity-changed' | 'timer' | 'group' | 'info'; text: string };
+  system?: { kind: 'identity-changed' | 'timer' | 'group' | 'info' | 'call'; text: string; missed?: boolean; video?: boolean };
   receipts?: Record<string, 'delivered' | 'read'>; // grup: üye -> durum
   reactions?: Record<string, string>;              // kullanıcı -> emoji
 }
@@ -37,21 +38,36 @@ export interface Contact { userId: string; username: string; displayName: string
 
 export interface Account { userId: string; deviceId: number; username: string; displayName: string }
 
+/** Durum (hikâye): 24 saat sonra kaybolur, kişilere uçtan uca şifreli dağıtılır */
+export interface Status {
+  id: string; author: string; ts: number; expiresAt: number;
+  text?: string; bg?: number; attachment?: Attachment; caption?: string;
+  viewers?: Record<string, number>;   // yalnızca kendi durumlarımda: kim, ne zaman
+  seen?: boolean;                     // başkalarının durumunda: gördüm mü
+}
+export type StatusPrivacy = { mode: 'contacts' | 'except' | 'only'; list: string[] };
+export const STATUS_BG = ['#0F766E', '#1D4ED8', '#7C3AED', '#BE185D', '#B45309', '#15803D', '#334155', '#9F1239'];
+
 export interface Settings {
   readReceipts: boolean; typingIndicators: boolean;
   notifications: boolean; notificationPreview: boolean; sound: boolean;
   autoLockMinutes: number; privacyShield: boolean; enterToSend: boolean;
   defaultTimer: number;
+  statusPrivacy: StatusPrivacy;
 }
 export const DEFAULT_SETTINGS: Settings = {
   readReceipts: true, typingIndicators: true, notifications: true, notificationPreview: false, sound: true,
-  autoLockMinutes: 15, privacyShield: false, enterToSend: true, defaultTimer: 0,
+  autoLockMinutes: 15, privacyShield: false, enterToSend: true, defaultTimer: 0, statusPrivacy: { mode: 'contacts', list: [] },
 };
 
 // ---- Şifreli içerik (yalnızca uçtan uca şifreli kanalda taşınır) ----
 export type Dest = { type: 'direct'; userId: string } | { type: 'group'; groupId: string };
 export type Content =
-  | { kind: 'msg'; id: string; ts: number; dest: Dest; text?: string; attachments?: Attachment[]; replyTo?: ReplyRef; forwarded?: boolean; expiresIn?: number }
+  | { kind: 'msg'; id: string; ts: number; dest: Dest; text?: string; attachments?: Attachment[]; replyTo?: ReplyRef; forwarded?: boolean; expiresIn?: number; viewOnce?: boolean }
+  | { kind: 'opened'; id: string }
+  | { kind: 'call-offer'; callId: string; ts: number; video: boolean; sdp: string }
+  | { kind: 'call-answer'; callId: string; sdp: string }
+  | { kind: 'call-end'; callId: string; reason: 'reject' | 'end' | 'busy' | 'cancel' | 'elsewhere' | 'timeout' | 'failed' }
   | { kind: 'edit'; id: string; dest: Dest; text: string; ts: number }
   | { kind: 'delete'; id: string; dest: Dest }
   | { kind: 'react'; id: string; dest: Dest; emoji: string }
@@ -63,4 +79,7 @@ export type Content =
   | { kind: 'read-sync'; convId: ConvId; upTo: number }
   | { kind: 'conv-sync'; convId: ConvId; pinned?: boolean; archived?: boolean; muted?: boolean; deletedForMe?: string[] }
   | { kind: 'sync-request' }
-  | { kind: 'sync-state'; contacts: Contact[]; convs: Conversation[] };
+  | { kind: 'sync-state'; contacts: Contact[]; convs: Conversation[] }
+  | { kind: 'status'; id: string; ts: number; text?: string; bg?: number; attachment?: Attachment; caption?: string }
+  | { kind: 'status-view'; id: string }
+  | { kind: 'status-delete'; id: string };

@@ -24,6 +24,7 @@ const app = await buildApp({
   pubsub: env('PUBSUB', 'memory') === 'postgres' ? 'postgres' : 'memory',
   mediaQuotaBytes: Number(env('MEDIA_QUOTA_MB', '100')) * 1024 * 1024,
   mediaTtlDays: Number(env('MEDIA_TTL_DAYS', '30')),
+  iceServers: process.env.ICE_SERVERS ? JSON.parse(process.env.ICE_SERVERS) : undefined,
 }, db);
 await app.listen({ host: '0.0.0.0', port });
 const stop = async () => { await app.close(); await db.end(); process.exit(0); };

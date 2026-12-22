@@ -126,10 +126,10 @@ function FileAtt({ a }: { a: Attachment }) {
 
 export interface BubbleProps {
   m: Message; mine: boolean; author: string; showAuthor: boolean; first: boolean; last: boolean; highlight?: boolean; isGroup: boolean;
-  onMenu: (m: Message, rect: DOMRect) => void; onView: (url: string) => void; onJump: (id: string) => void; onReply: (m: Message) => void; onQuickReact: (m: Message) => void; onRetry: (m: Message) => void;
+  onMenu: (m: Message, rect: DOMRect) => void; onView: (url: string) => void; onViewOnce?: (m: Message) => void; onJump: (id: string) => void; onReply: (m: Message) => void; onQuickReact: (m: Message) => void; onRetry: (m: Message) => void;
 }
 
-export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first, last, highlight, isGroup, onMenu, onView, onJump, onReply, onQuickReact, onRetry }: BubbleProps) {
+export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first, last, highlight, isGroup, onMenu, onView, onViewOnce, onJump, onReply, onQuickReact, onRetry }: BubbleProps) {
   const e = useEngine();
   const ref = useRef<HTMLDivElement>(null);
   const [dx, setDx] = useState(0);
@@ -137,10 +137,10 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
   const lastTap = useRef(0);
 
   if (m.system) {
-    return <div className="my-2 flex justify-center px-6"><span className={`max-w-md rounded-lg px-3 py-1.5 text-center text-[12.5px] leading-snug shadow-sm ${m.system.kind === 'identity-changed' ? 'bg-[#2A2410] text-warn' : 'bg-panel/95 text-muted'}`}>{m.system.text}</span></div>;
+    return <div className="my-2 flex justify-center px-6"><span className={`flex max-w-md items-center gap-1.5 rounded-lg px-3 py-1.5 text-center text-[12.5px] leading-snug shadow-sm ${m.system.kind === 'identity-changed' ? 'bg-[#2A2410] text-warn' : m.system.missed ? 'bg-panel/95 text-danger' : 'bg-panel/95 text-muted'}`}>{m.system.kind === 'call' && <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1Z" /></svg>}{m.system.kind === 'call' ? `${m.system.text} · ${time(m.ts)}` : m.system.text}</span></div>;
   }
 
-  const atts = m.attachments ?? [];
+  const atts = m.viewOnce ? [] : m.attachments ?? [];
   const media = atts.filter((a) => a.kind === 'image' || a.kind === 'video');
   const emojiOnly = !m.deleted && !atts.length && !m.replyTo && !!m.text && EMOJI_ONLY.test(m.text.trim());
   const mediaOnly = !m.deleted && media.length > 0 && media.length === atts.length && !m.text;
@@ -203,7 +203,13 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
             </span>
           </button>
         )}
-        {m.deleted ? (
+        {m.viewOnce && !m.deleted ? (
+          <button className="flex min-w-[190px] items-center gap-3 px-1 py-1.5 pr-16 text-left disabled:cursor-default" disabled={mine || !!m.opened}
+            onClick={(ev) => { ev.stopPropagation(); onViewOnce?.(m); }}>
+            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 text-[14px] font-bold ${m.opened ? 'border-dashed border-ink/35 text-ink/45' : 'border-accent text-accent'}`}>1</span>
+            <span className={`text-[15px] ${m.opened ? 'italic text-ink/55' : ''}`}>{m.opened ? 'Açıldı' : m.attachments?.[0]?.kind === 'video' ? 'Video' : 'Fotoğraf'}{!m.opened && !mine && <span className="block text-[12px] text-ink/55">Görüntülemek için dokunun</span>}</span>
+          </button>
+        ) : m.deleted ? (
           <p className="flex items-center gap-1.5 px-0.5 pr-14 text-[14px] italic text-ink/50"><IcBlock size={15} /> {mine ? 'Bu mesajı sildiniz' : 'Bu mesaj silindi'}</p>
         ) : (
           <>

@@ -5,12 +5,13 @@ import { Vault } from '../crypto/vault';
 import { SignalStore } from '../crypto/signal-store';
 import * as P from '../crypto/protocol';
 import { decryptMedia, encryptMedia } from '../crypto/media';
-import type { Account, Attachment, Contact, Content, Conversation, ConvId, Dest, Message, Settings } from './types';
+import type { Account, Attachment, Contact, Content, Conversation, ConvId, Dest, Message, ReplyRef, Settings, Status } from './types';
 import { DEFAULT_SETTINGS } from './types';
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const DELETE_WINDOW_MS = 48 * 3600 * 1000;
 const SPK_ROTATE_MS = 7 * 86400 * 1000;
+export const STATUS_TTL_MS = 24 * 3600 * 1000;
 
 export const convOf = (d: Dest): ConvId => (d.type === 'direct' ? `d:${d.userId}` : `g:${d.groupId}`);
 const msgKey = (m: { convId: string; ts: number; id: string }) => `msg:${m.convId}:${String(m.ts).padStart(14, '0')}:${m.id}`;
@@ -25,11 +26,15 @@ export class Engine {
   presence = new Map<string, { online: boolean | null; lastSeen: number | null }>();
   typing = new Map<ConvId, Map<string, number>>(); // sohbet -> kullanıcı -> bitiş zamanı
   blocked = new Set<string>();
+  statuses = new Map<string, Status>();
   settings: Settings = { ...DEFAULT_SETTINGS };
   connection: 'offline' | 'connecting' | 'online' = 'offline';
   version = 0;
   onNotify?: (e: NotifyEvent) => void;
   onKicked?: () => void;
+  /** Arama sinyalleri (Signal ile şifreli gelir) arama yöneticisine iletilir */
+  onCall?: (from: string, fromDevice: number, c: Extract<Content, { kind: 'call-offer' | 'call-answer' | 'call-end' }>, serverTs: number) => void;
+  private envTs = 0;
 
   private listeners = new Set<Listener>();
   private ws: WebSocket | null = null;
@@ -56,6 +61,7 @@ export class Engine {
     this.settings = { ...DEFAULT_SETTINGS, ...((await this.vault.get<Settings>('settings')) ?? {}) };
     for (const { value } of await this.vault.list<Conversation>('conv:')) this.convs.set(value.id, value);
     for (const { value } of await this.vault.list<Contact>('contact:')) { this.contacts.set(value.userId, value); if (value.blocked) this.blocked.add(value.userId); }
+    for (const { value } of await this.vault.list<Status>('status:')) if (value.expiresAt > Date.now()) this.statuses.set(value.id, value); else void this.vault.delete(`status:${value.id}`);
     this.emit();
   }
 
@@ -145,7 +151,7 @@ export class Engine {
   idle() { return this.queue; }
 
   private seen = new Set<number>();
-  private async handleEnvelope(e: { id: number; senderId: string; senderDevice: number; type: number; body: string; online?: boolean }) {
+  private async handleEnvelope(e: { id: number; senderId: string; senderDevice: number; type: number; body: string; ts?: number; online?: boolean }) {
     if (e.id) {
       if (this.seen.has(e.id)) { this.ws?.send(JSON.stringify({ t: 'ack', ids: [e.id] })); return; }
       this.seen.add(e.id); if (this.seen.size > 5000) this.seen = new Set([...this.seen].slice(-2500));
@@ -158,6 +164,7 @@ export class Engine {
       console.warn('[nexora] şifre çözülemedi', e.senderId, err?.message);
     }
     if (content) {
+      this.envTs = e.ts || Date.now();
       try { await this.handleContent(e.senderId, e.senderDevice, content); }
       catch (err: any) { console.warn('[nexora] içerik işlenemedi', err?.message); }
     }
@@ -228,6 +235,12 @@ export class Engine {
           id: c.id, convId, author: from, ts: c.ts, text: c.text?.slice(0, 65536), attachments: c.attachments, replyTo: c.replyTo,
           forwarded: c.forwarded, expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined,
         };
+        if (c.viewOnce) {
+          // Tek görüntülemelik: yalnızca fotoğraf/video/ses; önizleme küçük resmi tutulmaz, metin eklenemez
+          m.viewOnce = true; m.text = undefined;
+          m.attachments = c.attachments?.filter((a) => a.kind !== 'file').slice(0, 1).map((a) => ({ ...a, thumb: undefined }));
+          if (!m.attachments?.length) return;
+        }
         if (await this.vault.get(`mid:${m.id}`)) return; // tekrar (replay) koruması
         await this.saveMessage(m, true);
         void this.sendContent(from, { kind: 'receipt', status: 'delivered', ids: [m.id] }).catch(() => {});
@@ -312,6 +325,42 @@ export class Engine {
         await this.sendToSelf({ kind: 'sync-state', contacts: [...this.contacts.values()], convs: [...this.convs.values()].map((x) => ({ ...x, draft: undefined })) });
         return;
       }
+      case 'call-offer': case 'call-answer': case 'call-end': {
+        if (!self && !this.convs.has(`d:${from}`) && c.kind === 'call-offer') { await this.ensureDirect(from); }
+        this.onCall?.(from, fromDevice, c, this.envTs);
+        return;
+      }
+      case 'opened': {
+        const m = await this.getMessage(c.id);
+        if (!m?.viewOnce || m.opened) return;
+        const conv = this.convs.get(m.convId);
+        if (self ? m.author === this.account.userId : !(m.author === this.account.userId && (conv?.peer === from || conv?.members?.includes(from)))) return;
+        await this.sealViewOnce(m);
+        return;
+      }
+      case 'status': {
+        // Yalnızca birebir sohbetim olan (kişilerimdeki) kullanıcılardan durum kabul edilir; yabancılardan gelen yok sayılır
+        if (!self && !this.convs.has(`d:${from}`)) return;
+        if (this.statuses.has(c.id)) return;
+        const ts = Math.min(c.ts, Date.now());
+        const st: Status = { id: c.id, author: from, ts, expiresAt: Math.min(ts, Date.now()) + STATUS_TTL_MS, text: c.text?.slice(0, 700), bg: c.bg, attachment: c.attachment, caption: c.caption?.slice(0, 700), viewers: self ? {} : undefined };
+        if (st.expiresAt <= Date.now()) return;
+        await this.saveStatus(st);
+        if (!self) void this.ensureContact(from);
+        return;
+      }
+      case 'status-view': {
+        const st = this.statuses.get(c.id);
+        if (!st || st.author !== this.account.userId || self) return;
+        st.viewers = { ...st.viewers, [from]: st.viewers?.[from] ?? Date.now() };
+        await this.saveStatus(st);
+        return;
+      }
+      case 'status-delete': {
+        const st = this.statuses.get(c.id);
+        if (st && st.author === from) await this.removeStatus(c.id);
+        return;
+      }
       case 'sync-state': {
         if (!self) return;
         for (const ct of c.contacts.slice(0, 5000)) if (!this.contacts.has(ct.userId)) { this.contacts.set(ct.userId, ct); await this.vault.put(`contact:${ct.userId}`, ct); }
@@ -327,7 +376,7 @@ export class Engine {
     if (dest.type === 'direct') await this.ensureDirect(dest.userId);
     if (c.kind === 'msg') {
       if (await this.vault.get(`mid:${c.id}`)) return;
-      await this.saveMessage({ id: c.id, convId, author: this.account.userId, ts: c.ts, text: c.text, attachments: c.attachments, replyTo: c.replyTo, forwarded: c.forwarded, status: 'sent', expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined }, false);
+      await this.saveMessage({ id: c.id, convId, author: this.account.userId, ts: c.ts, text: c.text, attachments: c.viewOnce ? c.attachments?.map((a) => ({ ...a, key: '', digest: '', thumb: undefined })) : c.attachments, viewOnce: c.viewOnce, replyTo: c.replyTo, forwarded: c.forwarded, status: 'sent', expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined }, false);
     } else if (c.kind === 'edit' || c.kind === 'delete' || c.kind === 'react') await this.applyMutation(convId, this.account.userId, c);
     else if (c.kind === 'timer') await this.handleContent(this.account.userId, this.account.deviceId, c);
     else if (c.kind === 'group') await this.handleContent(this.account.userId, this.account.deviceId, c);
@@ -356,6 +405,11 @@ export class Engine {
   previewOf(m: Message): string {
     if (m.deleted) return 'Bu mesaj silindi';
     if (m.system) return m.system.text;
+    if (m.viewOnce) {
+      const k = m.attachments?.[0]?.kind;
+      const what = k === 'video' ? 'Video' : k === 'audio' ? 'Sesli mesaj' : 'Fotoğraf';
+      return m.opened ? `① ${what} · Açıldı` : `① Tek görüntülemelik ${what.toLocaleLowerCase('tr')}`;
+    }
     if (m.attachments?.length) {
       const a = m.attachments[0];
       const label = a.kind === 'image' ? '📷 Fotoğraf' : a.kind === 'video' ? '🎥 Video' : a.kind === 'audio' ? '🎤 Sesli mesaj' : `📄 ${a.name}`;
@@ -480,7 +534,7 @@ export class Engine {
     return conv.id;
   }
 
-  async sendMessage(convId: ConvId, input: { text?: string; attachments?: Attachment[]; replyTo?: Message; forwarded?: boolean }) {
+  async sendMessage(convId: ConvId, input: { text?: string; attachments?: Attachment[]; replyTo?: Message; replyRef?: ReplyRef; forwarded?: boolean; viewOnce?: boolean }) {
     const conv = this.convs.get(convId);
     if (!conv) throw new Error('Sohbet bulunamadı');
     if (conv.left) throw new Error('Bu grubun üyesi değilsiniz');
@@ -488,7 +542,8 @@ export class Engine {
     if (!text && !input.attachments?.length) return;
     const m: Message = {
       id: randomId(), convId, author: this.account.userId, ts: Date.now(), text, attachments: input.attachments, forwarded: input.forwarded,
-      replyTo: input.replyTo ? { id: input.replyTo.id, author: input.replyTo.author, preview: this.previewOf(input.replyTo).slice(0, 120) } : undefined,
+      replyTo: input.replyRef ?? (input.replyTo ? { id: input.replyTo.id, author: input.replyTo.author, preview: this.previewOf(input.replyTo).slice(0, 120) } : undefined),
+      viewOnce: input.viewOnce && !!input.attachments?.length ? true : undefined,
       status: 'sending', expiresIn: conv.timer || undefined, expiresAt: conv.timer ? Date.now() + conv.timer * 1000 : undefined,
     };
     await this.saveMessage(m, false);
@@ -499,12 +554,14 @@ export class Engine {
   }
 
   private contentOf(m: Message, dest: Dest): Content {
-    return { kind: 'msg', id: m.id, ts: m.ts, dest, text: m.text, attachments: m.attachments, replyTo: m.replyTo, forwarded: m.forwarded, expiresIn: m.expiresIn };
+    return { kind: 'msg', id: m.id, ts: m.ts, dest, text: m.text, attachments: m.attachments, replyTo: m.replyTo, forwarded: m.forwarded, expiresIn: m.expiresIn, viewOnce: m.viewOnce || undefined };
   }
   private async transmit(m: Message) {
     try {
       await this.deliver(this.destOf(m.convId), this.contentOf(m, this.destOf(m.convId)));
       if (m.status === 'sending' || m.status === 'failed') { m.status = 'sent'; m.failReason = undefined; }
+      // Tek görüntülemelik: gönderildikten sonra gönderenin elinde de açma anahtarı kalmaz
+      if (m.viewOnce) m.attachments = m.attachments?.map((x) => ({ ...x, key: '', digest: '', thumb: undefined }));
       await this.vault.delete(`out:${m.id}`);
     } catch (e: any) {
       if (e instanceof ApiError && e.status === 0) { /* çevrimdışı: giden kutusunda kalır */ }
@@ -525,17 +582,21 @@ export class Engine {
     }
   }
 
-  async uploadAttachment(file: Blob, info: Omit<Attachment, 'mediaId' | 'key' | 'digest' | 'size'>): Promise<Attachment> {
+  async uploadAttachment(file: Blob, info: Omit<Attachment, 'mediaId' | 'key' | 'digest' | 'size'>, ttlDays?: number, noCache = false): Promise<Attachment> {
     if (file.size > 25 * 1024 * 1024) throw new Error('Dosya 25 MB sınırını aşıyor');
     const data = await file.arrayBuffer();
     const { blob, meta } = await encryptMedia(data);
-    const { id } = await this.api.req<{ id: string }>('POST', '/v1/media', undefined, { raw: blob });
+    const { id } = await this.api.req<{ id: string }>('POST', `/v1/media${ttlDays ? `?ttl=${ttlDays}` : ''}`, undefined, { raw: blob });
     const att: Attachment = { ...info, mediaId: id, key: meta.key, digest: meta.digest, size: file.size };
-    if (data.byteLength <= 4 * 1024 * 1024) await this.vault.put(`media:${id}`, new Uint8Array(data));
+    if (!noCache && data.byteLength <= 4 * 1024 * 1024) await this.vault.put(`media:${id}`, new Uint8Array(data));
     return att;
   }
   private mediaCache = new Map<string, Promise<Blob>>();
-  async fetchAttachment(a: Attachment): Promise<Blob> {
+  async fetchAttachment(a: Attachment, opts: { noCache?: boolean } = {}): Promise<Blob> {
+    if (opts.noCache) {
+      const blob = await this.api.req<ArrayBuffer>('GET', `/v1/media/${a.mediaId}`, undefined, { binary: true });
+      return new Blob([await decryptMedia(blob, { key: a.key, digest: a.digest })], { type: safeMime(a.mime) });
+    }
     let p = this.mediaCache.get(a.mediaId);
     if (!p) {
       p = (async () => {
@@ -585,6 +646,7 @@ export class Engine {
     await this.refreshConvPreview(m.convId);
   }
   async forward(m: Message, toConv: ConvId) {
+    if (m.viewOnce) throw new Error('Tek görüntülemelik mesajlar iletilemez');
     await this.sendMessage(toConv, { text: m.text, attachments: m.attachments, forwarded: true });
   }
   async clearConv(convId: ConvId) {
@@ -728,6 +790,7 @@ export class Engine {
   // ---------------- kaybolan mesajlar ----------------
   private async sweepExpired() {
     const now = Date.now();
+    for (const st of [...this.statuses.values()]) if (st.expiresAt <= now) await this.removeStatus(st.id);
     for (const list of this.messages.values()) for (const m of [...list]) if (m.expiresAt && m.expiresAt < now) await this.deleteLocal(m.id);
     // Yüklenmemiş sohbetler: arada bir tam tarama
     if (now - this.lastFullSweep > 60_000) {
@@ -736,6 +799,106 @@ export class Engine {
     }
   }
   private lastFullSweep = 0;
+
+  // ---------------- aramalar ----------------
+  async sendSignal(userId: string, c: Content) { await this.sendContent(userId, c); }
+  async sendSignalToSelf(c: Content) { await this.sendToSelf(c).catch(() => {}); }
+  async logCall(peer: string, info: { video: boolean; outgoing: boolean; missed?: boolean; seconds?: number; note?: string }) {
+    const convId = `d:${peer}`;
+    if (!this.convs.has(convId)) return;
+    const kind = info.video ? 'Görüntülü arama' : 'Sesli arama';
+    const dur = info.seconds ? ` · ${Math.floor(info.seconds / 60)}:${String(info.seconds % 60).padStart(2, '0')}` : '';
+    const text = info.missed ? (info.outgoing ? `${kind} · yanıtlanmadı` : `Cevapsız ${kind.toLocaleLowerCase('tr')}`) : info.note ? `${kind} · ${info.note}` : `${info.outgoing ? 'Giden' : 'Gelen'} ${kind.toLocaleLowerCase('tr')}${dur}`;
+    await this.saveMessage({ id: randomId(), convId, author: 'system', ts: Date.now(), system: { kind: 'call', text, missed: info.missed && !info.outgoing, video: info.video } }, false);
+    if (info.missed && !info.outgoing) { const conv = this.convs.get(convId)!; if (this.activeConv !== convId) { conv.unread++; await this.saveConv(conv); } }
+  }
+
+  // ---------------- tek görüntülemelik ----------------
+  async sendViewOnce(convId: ConvId, att: Attachment) {
+    return this.sendMessage(convId, { attachments: [{ ...att, thumb: undefined }], viewOnce: true });
+  }
+  /** Alıcı tarafında tek seferlik aç: medya diske yazılmaz, yalnızca bellekte çözülür */
+  async openViewOnce(m: Message): Promise<Blob> {
+    if (!m.viewOnce || m.opened || m.author === this.account.userId) throw new Error('Bu medya artık açılamaz');
+    const a = m.attachments?.[0]; if (!a?.key) throw new Error('Bu medya artık açılamaz');
+    return this.fetchAttachment(a, { noCache: true });
+  }
+  /** Görüntüleme bitti: anahtarı kalıcı olarak sil, gönderene ve kendi cihazlarıma bildir */
+  async finishViewOnce(m: Message) {
+    await this.sealViewOnce(m);
+    void this.sendContent(m.author, { kind: 'opened', id: m.id }).catch(() => {});
+    void this.sendToSelf({ kind: 'opened', id: m.id }).catch(() => {});
+  }
+  private async sealViewOnce(m: Message) {
+    const fresh = (await this.getMessage(m.id)) ?? m;
+    fresh.opened = Date.now();
+    fresh.attachments = fresh.attachments?.map((a) => ({ kind: a.kind, mime: a.mime, name: '', size: 0, mediaId: a.mediaId, key: '', digest: '' }));
+    for (const a of m.attachments ?? []) { this.mediaCache.delete(a.mediaId); await this.vault.delete(`media:${a.mediaId}`); }
+    await this.updateMessage(fresh);
+    await this.refreshConvPreview(fresh.convId);
+  }
+
+  // ---------------- durumlar ----------------
+  private async saveStatus(st: Status) { this.statuses.set(st.id, st); await this.vault.put(`status:${st.id}`, st); this.emit(); }
+  private async removeStatus(id: string) {
+    const st = this.statuses.get(id);
+    this.statuses.delete(id); await this.vault.delete(`status:${id}`);
+    if (st?.attachment) { await this.vault.delete(`media:${st.attachment.mediaId}`); this.mediaCache.delete(st.attachment.mediaId); }
+    this.emit();
+  }
+  /** Durumun gideceği kişiler: birebir sohbetim olan, engellenmemiş kişiler + gizlilik ayarı */
+  statusAudience(): string[] {
+    const p = this.settings.statusPrivacy ?? { mode: 'contacts', list: [] };
+    const all = [...this.convs.values()].filter((c) => c.type === 'direct' && c.peer && !this.blocked.has(c.peer)).map((c) => c.peer!);
+    if (p.mode === 'only') return all.filter((u) => p.list.includes(u));
+    if (p.mode === 'except') return all.filter((u) => !p.list.includes(u));
+    return all;
+  }
+  async postStatus(input: { text?: string; bg?: number; attachment?: Attachment; caption?: string }) {
+    if (!input.text?.trim() && !input.attachment) return;
+    const c: Extract<Content, { kind: 'status' }> = { kind: 'status', id: randomId(), ts: Date.now(), text: input.text?.trim() || undefined, bg: input.bg, attachment: input.attachment, caption: input.caption?.trim() || undefined };
+    await this.saveStatus({ id: c.id, author: this.account.userId, ts: c.ts, expiresAt: c.ts + STATUS_TTL_MS, text: c.text, bg: c.bg, attachment: c.attachment, caption: c.caption, viewers: {} });
+    await this.fanOut(this.statusAudience(), c);
+    void this.sendToSelf(c).catch(() => {});
+    return c.id;
+  }
+  async deleteStatus(id: string) {
+    const st = this.statuses.get(id); if (!st || st.author !== this.account.userId) return;
+    await this.removeStatus(id);
+    const c: Content = { kind: 'status-delete', id };
+    await this.fanOut(this.statusAudience(), c);
+    void this.sendToSelf(c).catch(() => {});
+  }
+  /** Bir durumu gördüğümü işaretle; okundu bilgisi açıksa sahibine bildir */
+  async markStatusSeen(id: string) {
+    const st = this.statuses.get(id); if (!st || st.seen || st.author === this.account.userId) return;
+    st.seen = true; await this.saveStatus(st);
+    if (this.settings.readReceipts) void this.sendContent(st.author, { kind: 'status-view', id }).catch(() => {});
+  }
+  private async fanOut(users: string[], c: Content) {
+    let i = 0;
+    await Promise.all(Array.from({ length: Math.min(6, users.length) }, async () => { while (i < users.length) { const u = users[i++]; await this.sendContent(u, c).catch(() => {}); } }));
+  }
+  /** Durum listesi: yazar başına gruplanmış, en yeniden eskiye */
+  statusGroups() {
+    const by = new Map<string, Status[]>();
+    for (const st of this.statuses.values()) { if (st.expiresAt <= Date.now() || this.blocked.has(st.author)) continue; by.set(st.author, [...(by.get(st.author) ?? []), st]); }
+    const groups = [...by.entries()].map(([author, list]) => {
+      list.sort((a, b) => a.ts - b.ts);
+      return { author, list, last: list[list.length - 1].ts, unseen: list.filter((x) => !x.seen).length };
+    });
+    const mine = groups.find((g) => g.author === this.account.userId);
+    const others = groups.filter((g) => g.author !== this.account.userId).sort((a, b) => b.last - a.last);
+    return { mine, recent: others.filter((g) => g.unseen > 0), seen: others.filter((g) => g.unseen === 0) };
+  }
+  /** Bir duruma yanıt: kişiyle birebir sohbette, durumu alıntılayan mesaj olarak gider */
+  async replyToStatus(st: Status, text: string) {
+    const convId = `d:${st.author}`;
+    if (!this.convs.has(convId)) return;
+    const what = st.attachment ? (st.attachment.kind === 'video' ? '🎥 Video' : '📷 Fotoğraf') + (st.caption ? ` · ${st.caption}` : '') : st.text ?? '';
+    await this.sendMessage(convId, { text, replyRef: { id: `status:${st.id}`, author: st.author, preview: `Durum · ${what}`.slice(0, 120) } });
+  }
+  async uploadStatusMedia(file: Blob, info: Omit<Attachment, 'mediaId' | 'key' | 'digest' | 'size'>) { return this.uploadAttachment(file, info, 1); }
 
   private allLoaded = false;
   // ---------------- arama ----------------

@@ -15,6 +15,11 @@
 - Engelleme ve bildirme, tarayıcı bildirimleri (önizleme isteğe bağlı), profil fotoğrafı ve "hakkında"
 - Çevrimdışı giden kutusu: bağlantı gelince otomatik gönderim
 
+**Durum, tek görüntüleme ve aramalar**
+- Durum (hikâye): metin, fotoğraf ve video; 24 saat sonra kaybolur, görüntüleyenler listesi, duruma yanıt, gizlilik (kişilerim / hariç tutulanlar / yalnızca seçilenler). Durumlar kişilere uçtan uca şifreli dağıtılır; sunucu durum ile mesajı birbirinden ayıramaz.
+- Tek görüntülemelik fotoğraf ve video: alıcı bir kez açar, medya cihaza yazılmaz, kapatılınca anahtarı her iki tarafta da silinir; iletilemez.
+- Birebir sesli ve görüntülü arama (WebRTC): DTLS-SRTP ile uçtan uca şifreli; DTLS parmak izleri Signal kanalıyla taşındığı için sunucu araya giremez. Sessize alma, kamera aç/kapat, ön/arka kamera, sesli aramayı görüntülüye yükseltme, çoklu cihazda çalma, meşgul/reddedildi/cevapsız kayıtları.
+
 **Güvenlik**
 - Signal Protocol: X3DH + Double Ratchet (ileri gizlilik), 160 bayt dolgu
 - Güvenlik numarası (60 hane) ve QR ile doğrulama; anahtar değişikliği uyarısı; doğrulanmış kişide onaysız gönderim engeli
@@ -100,6 +105,7 @@ Sunucu açılışta şemayı otomatik oluşturur/günceller.
 | `PUBSUB` | hayır | `memory` (tek örnek, varsayılan) veya `postgres` |
 | `MEDIA_QUOTA_MB` | hayır | Kullanıcı başına şifreli medya kotası, varsayılan 100 |
 | `MEDIA_TTL_DAYS` | hayır | Medyanın sunucuda tutulma süresi, varsayılan 30 |
+| `ICE_SERVERS` | hayır | Aramalar için STUN/TURN listesi (JSON), ör. `[{"urls":"turn:ornek.com:3478","username":"u","credential":"p"}]`. Varsayılan: ücretsiz Cloudflare ve Google STUN |
 | `LOG_LEVEL` | hayır | `info`, `warn`… (gövdeler hiçbir seviyede loglanmaz) |
 
 Gizli bilgileri kaynak koduna yazmayın; `.env` dosyası `.gitignore` içindedir.
@@ -126,6 +132,8 @@ Render'ın kendi ücretsiz Postgres'i 30 gün sonra silindiği için veritabanı
 **Uyku sorunu:** `.github/workflows/keepalive.yml` her 10 dakikada veritabanına dokunmayan `/v1/ping` ucunu çağırır; böylece servis uyumaz ve Neon gereksiz yere uyanmaz. Farklı bir adres kullanıyorsanız depo ayarlarında `NEXORA_URL` değişkenini tanımlayın.
 
 **Ücretsiz katmanın gerçekleri:** Uygulama 15 dk kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürebilir. Neon'da 100 CU-saat, en küçük işlem boyutunda (0,25 CU) yaklaşık 400 aktif saat eder; sürekli kullanımda ay sonunda sınır dolabilir. Medya kotası bu yüzden `render.yaml` içinde 50 MB'tır.
+
+**Aramalar ve ağ engelleri:** Ücretsiz STUN sunucuları çoğu ev ve iş ağında doğrudan bağlantı kurar. Bazı mobil operatörler (CGNAT) ve kurumsal güvenlik duvarları doğrudan bağlantıyı engeller; bu durumda arama "Bağlantı kurulamadı" ile biter. Kesin çözüm bir TURN aktarma sunucusudur: kendi bilgisayarınızda ücretsiz `coturn` çalıştırıp `ICE_SERVERS` ile tanımlayabilirsiniz. Render ücretsiz katmanı UDP desteklemediği için TURN orada çalıştırılamaz.
 
 **Alternatif — kendi sunucunuz:** Elinizdeki bir bilgisayar veya Raspberry Pi üzerinde:
 
