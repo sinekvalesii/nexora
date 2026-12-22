@@ -5,6 +5,7 @@ services:
     name: nexora
     runtime: node
     plan: free
+    region: frankfurt     # Neon (AWS eu-central-1) ile aynı bölge
     buildCommand: npm ci --prefix server --include=dev && npm ci --prefix web --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /v1/health
