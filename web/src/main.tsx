@@ -13,6 +13,10 @@ vv?.addEventListener('resize', fitViewport); vv?.addEventListener('scroll', fitV
 window.addEventListener('orientationchange', fitViewport);
 fitViewport();
 
+import { startUpdateChecks } from './version';
+// Arama sürerken veya metin yazılırken kendiliğinden yenileme yapılmaz
+startUpdateChecks(() => !!document.querySelector('[aria-label$=" ile arama"]') || (document.activeElement?.tagName === 'TEXTAREA' && !!(document.activeElement as HTMLTextAreaElement).value));
+
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

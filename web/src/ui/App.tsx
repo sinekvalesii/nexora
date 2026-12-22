@@ -7,6 +7,7 @@ import { EngineCtx } from './useEngine';
 import { AuthScreen } from './screens/Auth';
 import { LockScreen } from './screens/Lock';
 import { Wordmark } from './components/Logo';
+import { UpdateBar } from './toast';
 
 const Main = lazy(() => import('./screens/Main'));
 
@@ -45,11 +46,11 @@ export function App() {
   const wipe = async () => { await api.post('/v1/auth/logout').catch(() => {}); await Vault.destroy(); setPhase({ k: 'auth' }); };
 
   if (phase.k === 'boot') return <Splash />;
-  if (phase.k === 'auth') return <AuthScreen api={api} onReady={ready} />;
-  if (phase.k === 'locked') return <LockScreen onUnlock={unlock} onWipe={wipe} error={phase.error} expired={phase.expired} />;
+  if (phase.k !== 'ready') return <><UpdateBar />{phase.k === 'auth' ? <AuthScreen api={api} onReady={ready} /> : <LockScreen onUnlock={unlock} onWipe={wipe} error={phase.error} expired={phase.expired} />}</>;
   return (
     <EngineCtx.Provider value={phase.engine}>
       <AutoLock engine={phase.engine} onLock={lock} />
+      <UpdateBar />
       <Suspense fallback={<Splash />}><Main onLock={lock} onLogout={wipe} /></Suspense>
     </EngineCtx.Provider>
   );

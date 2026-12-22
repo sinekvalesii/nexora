@@ -1,6 +1,6 @@
 // Nexora service worker: yalnızca uygulama kabuğunu (HTML/JS/CSS/ikon) önbelleğe alır.
 // API yanıtları, medya ve mesajlar ASLA önbelleğe alınmaz.
-const CACHE = 'nexora-shell-v2';
+const CACHE = 'nexora-shell-v3';
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -11,10 +11,10 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/v1/')) return;
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/v1/') || url.pathname === '/version.json') return;
   if (e.request.mode === 'navigate') {
     // Ağ öncelikli: güncel sürüm; çevrimdışıysa önbellekteki kabuk
-    e.respondWith(fetch(e.request).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); return r; }).catch(() => caches.match('/')));
+    e.respondWith(fetch(e.request, { cache: 'no-store' }).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); return r; }).catch(() => caches.match('/')));
     return;
   }
   if (url.pathname.startsWith('/assets/')) {
