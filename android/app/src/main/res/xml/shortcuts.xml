@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="new" android:enabled="true" android:icon="@drawable/ic_notification" android:shortcutShortLabel="@string/shortcut_new">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.selcukyus.nexora"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" android:data="https://nexora-aky0.onrender.com/?go=new" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut android:shortcutId="status" android:enabled="true" android:icon="@drawable/ic_notification" android:shortcutShortLabel="@string/shortcut_status">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.selcukyus.nexora"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" android:data="https://nexora-aky0.onrender.com/?go=status" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

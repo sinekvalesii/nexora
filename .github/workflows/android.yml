@@ -1,0 +1,31 @@
+# Android uygulamasını (APK + AAB) imzasız derler. İmzalama anahtarı depoda veya GitHub'da TUTULMAZ;
+# paketler indirildikten sonra yerelde imzalanır (bkz. android/README.md).
+name: Android
+on:
+  push: { paths: ['android/**', '.github/workflows/android.yml'] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - run: gradle --no-daemon lintRelease assembleRelease bundleRelease
+        working-directory: android
+      - name: Paketi incele
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/aapt2 dump badging android/app/build/outputs/apk/release/app-release-unsigned.apk | tee badging.txt
+          $BT/zipalign -c -P 16 4 android/app/build/outputs/apk/release/app-release-unsigned.apk && echo "zipalign tamam"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-android-unsigned
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+            badging.txt

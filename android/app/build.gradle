@@ -1,0 +1,31 @@
+plugins { id 'com.android.application' }
+
+// Uygulamanın açtığı site. Alan adınızı değiştirirseniz yalnızca bu satırı değiştirin.
+def siteHost = 'nexora-aky0.onrender.com'
+
+android {
+    namespace 'com.selcukyus.nexora'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.selcukyus.nexora'
+        minSdk 23
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+        resValue 'string', 'launch_url', "https://${siteHost}/?src=android"
+        resValue 'string', 'site_host', siteHost
+        resValue 'string', 'provider_authority', 'com.selcukyus.nexora.fileprovider'
+        resValue 'string', 'asset_statements',
+            "[{ \\\"relation\\\": [\\\"delegate_permission/common.handle_all_urls\\\"], \\\"target\\\": { \\\"namespace\\\": \\\"web\\\", \\\"site\\\": \\\"https://${siteHost}\\\" } }]"
+        manifestPlaceholders = [siteHost: siteHost]
+        resourceConfigurations += ['tr']
+    }
+    buildTypes {
+        release { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt') }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { abortOnError true; checkReleaseBuilds true }
+}
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}
