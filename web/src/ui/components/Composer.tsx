@@ -222,10 +222,10 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
         ) : (
           <>
             {!editing && <button className={`icon-btn h-11 w-11 transition-transform ${attachMenu ? 'rotate-45 text-ink' : ''}`} aria-label="Ekle" aria-expanded={attachMenu} onClick={() => setAttachMenu(!attachMenu)} disabled={!!busy}><IcPlus size={24} /></button>}
-            <div className="flex min-h-11 flex-1 items-end rounded-[22px] bg-card">
+            <div className="flex min-h-11 min-w-0 flex-1 items-end rounded-[22px] bg-card">
               <button className={`icon-btn h-11 w-11 ${emoji ? 'text-accent' : ''}`} aria-label="Emoji" aria-pressed={emoji} onClick={() => { setEmoji(!emoji); if (!desktop()) ta.current?.blur(); }}><IcSmile size={22} /></button>
               <textarea ref={ta} rows={1} value={text} placeholder="Mesaj" aria-label="Mesaj" enterKeyHint={e.settings.enterToSend && desktop() ? 'send' : 'enter'}
-                className="max-h-[150px] min-h-11 flex-1 resize-none bg-transparent py-[11px] pr-4 text-[16px] leading-[22px] outline-none placeholder:text-faint sm:text-[15px]"
+                className="max-h-[150px] min-h-11 min-w-0 flex-1 resize-none bg-transparent py-[11px] pr-4 text-[16px] leading-[22px] outline-none placeholder:text-faint sm:text-[15px]"
                 onFocus={() => setEmoji(false)}
                 onChange={(x) => { setText(x.target.value); if (!editing) e.sendTyping(convId, !!x.target.value); }}
                 onKeyDown={(x) => { if (x.key === 'Enter' && !x.shiftKey && e.settings.enterToSend && desktop() && !x.nativeEvent.isComposing) { x.preventDefault(); void send(); } if (x.key === 'Escape' && ctxMsg) onDone(); }}
