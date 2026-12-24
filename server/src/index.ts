@@ -28,7 +28,13 @@ const app = await buildApp({
   mediaQuotaBytes: Number(env('MEDIA_QUOTA_MB', '100')) * 1024 * 1024,
   mediaTtlDays: Number(env('MEDIA_TTL_DAYS', '30')),
   androidCertSha256: env('ANDROID_CERT_SHA256', UPLOAD_CERT_SHA256).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean).concat(process.env.ANDROID_CERT_SHA256 ? [UPLOAD_CERT_SHA256] : []),
-  iceServers: process.env.ICE_SERVERS ? JSON.parse(process.env.ICE_SERVERS) : undefined,
+turn: {
+    fixed: process.env.ICE_SERVERS ? JSON.parse(process.env.ICE_SERVERS) : undefined,
+    meteredUrl: process.env.METERED_TURN_URL?.trim() || undefined,
+    cloudflare: process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_TOKEN ? { keyId: process.env.CLOUDFLARE_TURN_KEY_ID.trim(), token: process.env.CLOUDFLARE_TURN_TOKEN.trim() } : undefined,
+  },
+  adminUsernames: env('ADMIN_USERNAMES', '').split(','),
+  contactEmail: process.env.CONTACT_EMAIL?.trim() || undefined,
 }, db);
 await app.listen({ host: '0.0.0.0', port });
 const stop = async () => { await app.close(); await db.end(); process.exit(0); };

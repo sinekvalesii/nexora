@@ -62,7 +62,7 @@ Sunucu **görür (meta veri):**
 2. **Sealed sender yok:** Gönderen–alıcı ilişkisi sunucuda görünür.
 3. **Gruplar:** İstemci tarafı ikili (pairwise) yayılım kullanılır (Signal'in eski grup modeli gibi). Sender Keys ve sunucu tarafı grup kimlik bilgileri (zkgroup) yoktur; grup yöneticiliği istemcilerde doğrulanır.
 4. **Geçmiş aktarımı:** Yeni bağlanan cihaza en yeni mesajlar (yaklaşık 60 MB metin) aktarılır. Parçalar rastgele AES-256-GCM anahtarıyla şifrelenir, anahtar Signal kanalından gider, sunucudaki kopya en fazla 1 gün durur. Kimliği sıfırlayarak giriş yapan cihaz geçmiş alamaz.
-5. **Arka plan bildirimi:** Google/Mozilla/Apple/Microsoft push servisi, cihazınıza ne zaman bildirim geldiğini görür; gönderen ve içerik verilmez. Uygulama kapalıyken sessize alınmış sohbet ayırt edilemediğinden "Yeni mesaj" bildirimi yine gelir.
+5. **Arka plan bildirimi:** Google/Mozilla/Apple/Microsoft push servisi, cihazınıza ne zaman bildirim geldiğini görür; gönderen ve içerik verilmez. Bildirim isteyen her mesaj, sohbetin alıcıya özel karma etiketini taşır; sunucu, cihazın sessize aldığı etiketleri bildirimsiz bırakır. Etiketten grubun kimliği veya üyeleri çıkarılamaz, ancak sunucu bir alıcıya gelen iki mesajın aynı gruptan olduğunu görebilir.
 6. **Ekran görüntüsü engeli:** Tarayıcılar buna izin vermez; yalnızca "gizlilik perdesi" (odak kaybında bulanıklaştırma) sunulur.
 7. **TOTP gizli anahtarı** sunucu veritabanında düz saklanır (sunucu zaten parola doğrulayıcısıdır; ayrı bir anahtar kasası ücretsiz katmanda yoktur).
 8. **İletildi bilgisi** her zaman gönderilir; okundu bilgisi kapatılabilir.
@@ -73,3 +73,11 @@ Sunucu **görür (meta veri):**
 ## Açık bildirimi
 
 Bir güvenlik açığı bulursanız lütfen herkese açık issue açmak yerine depo sahibine GitHub üzerinden özel güvenlik bildirimi (Security Advisory) ile ulaşın.
+
+## Zamanlanmış mesaj, kanal ve grup araması
+
+- **Zamanlanmış mesaj:** Metin rastgele bir AES-256-GCM anahtarıyla kilitlenir. Kilitli metin alıcıya Signal kanalından hemen gider; anahtar sunucuda durur ve vakti gelince bırakılır. Sunucu anahtarı görür ama metni göremez; alıcı metni tutar ama anahtarı yoktur. İkisi anlaşırsa mesaj erken okunabilir. Sunucu, zamanlanmış mesajın kime ve ne zaman gideceğini bilir; değiştirilmiş bir istemci kilitli bir mesajın geldiğini fark edebilir.
+- **Kanal:** Sunucu kanalı bilmez; mesaj her aboneye ayrı ayrı şifrelenir. Yöneticiler abone listesini ve oyları görür; abonelere yalnızca yöneticiler ve toplam sayı bildirilir.
+- **Davet bağlantısı:** Bağlantıyı ele geçiren herkes katılabilir. Yöneticinin cihazı sırrı doğrular; bağlantı yenilenince eskisi geçersiz olur.
+- **Grup araması:** Her kişi çifti ayrı DTLS-SRTP bağlantısı kurar, parmak izleri Signal kanalından gider. Doğrudan bağlantıda katılımcılar birbirinin IP adresini görebilir.
+- **TURN:** Yapılandırılırsa aktarıcı sağlayıcı IP adreslerini ve trafik hacmini görür, içeriği göremez.

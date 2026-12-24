@@ -16,6 +16,7 @@ import { SafetyNumber } from './SafetyNumber';
 import { IcPhone, IcVideo, useCalls } from './CallScreen';
 import { ReportDialog } from './ReportDialog';
 import { useBack } from '../back';
+import { JoinBar, useGroupCalls } from './GroupCall';
 import { IcFlag, IcCheck } from './icons';
 
 const QUICK = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
@@ -61,6 +62,8 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
     window.addEventListener('nx-audio-ended', h); return () => window.removeEventListener('nx-audio-ended', h);
   }, [msgs]);
   const calls = useCalls();
+  const gcalls = useGroupCalls();
+  const groupCall = (video: boolean) => void gcalls.start(convId, video).catch(toastError);
   const call = (video: boolean) => { if (conv.peer) void calls.start(conv.peer, video).catch(toastError); };
   const [unreadFrom] = useState(() => e.unreadFrom.get(convId));
 
@@ -127,7 +130,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   };
 
   const status = self ? 'Yalnızca sizin cihazlarınızda' : conv.type === 'group'
-    ? typingUsers.length ? `${typingUsers.map((u) => e.nameOf(u)).join(', ')} yazıyor…` : (conv.members ?? []).map((m) => (m === e.account.userId ? 'Siz' : e.nameOf(m))).join(', ')
+    ? typingUsers.length ? `${typingUsers.map((u) => e.nameOf(u)).join(', ')} yazıyor…` : conv.channel ? `Kanal · ${conv.count ?? conv.members?.length ?? 0} abone` : (conv.members ?? []).map((m) => (m === e.account.userId ? 'Siz' : e.nameOf(m))).join(', ')
     : typingUsers.length ? 'yazıyor…' : lastSeen(e.presence.get(conv.peer!)) || (contact ? `@${contact.username}` : '');
 
   const act = async (fn: () => Promise<unknown>) => { setMenu(null); try { await fn(); } catch (x) { toastError(x); } };
@@ -164,13 +167,17 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
             <button className="icon-btn" onClick={() => call(true)} aria-label="Görüntülü arama" disabled={!!calls.call}><IcVideo size={22} /></button>
             <button className="icon-btn" onClick={() => call(false)} aria-label="Sesli arama" disabled={!!calls.call}><IcPhone size={20} /></button>
           </>}
+          {conv.type === 'group' && !conv.channel && !conv.left && !conv.request && <>
+            <button className="icon-btn" onClick={() => groupCall(true)} aria-label="Görüntülü grup araması" disabled={!!calls.call || !!gcalls.call}><IcVideo size={22} /></button>
+            <button className="icon-btn" onClick={() => groupCall(false)} aria-label="Sesli grup araması" disabled={!!calls.call || !!gcalls.call}><IcPhone size={20} /></button>
+          </>}
           <button className="icon-btn hidden sm:inline-flex" onClick={() => setSearch(search === null ? '' : null)} aria-label="Sohbette ara"><IcSearch /></button>
           <div className="relative">
             <button className="icon-btn" onClick={() => setHeadMenu(!headMenu)} aria-label="Sohbet menüsü" aria-expanded={headMenu}><IcMore /></button>
             {headMenu && (<>
               <div className="fixed inset-0 z-20" onClick={() => setHeadMenu(false)} />
               <div className="anim-pop absolute right-0 top-11 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" onClick={() => setHeadMenu(false)}>
-                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcUser size={19} className="text-muted" /> {conv.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'}</button>
+                <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcUser size={19} className="text-muted" /> {conv.channel ? 'Kanal bilgisi' : conv.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px] sm:hidden" onClick={() => setSearch('')}><IcSearch size={19} className="text-muted" /> Ara</button>
                 {conv.peer && !self && <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setSafety(true)}><IcShield size={19} className="text-muted" /> Güvenlik numarası</button>}
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => (e.isMuted(conv) ? void e.setConvFlags(convId, { muted: false }) : setMuteDlg(true))}><IcMute size={19} className="text-muted" /> {e.isMuted(conv) ? 'Bildirimleri aç' : 'Sessize al'}</button>
@@ -181,6 +188,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
           </div>
         </div>
       </header>
+      <JoinBar convId={convId} />
       {pinnedM && (
         <div className="z-10 flex items-center gap-3 border-t border-line bg-panel px-4 py-2">
           <IcPin size={16} className="shrink-0 text-accent" />
@@ -243,6 +251,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
         onReply={() => { doReply(menu.m); setMenu(null); }}
         onEdit={() => { setEditing(menu.m); setReply(undefined); setMenu(null); }}
         onForward={() => { setForward([menu.m]); setMenu(null); }}
+        onSticker={menu.m.sticker?.data && !e.settings.stickers.includes(menu.m.sticker.data) ? () => act(async () => { await e.setStickers([menu.m.sticker!.data!, ...e.settings.stickers]); toast('Çıkartmalarınıza eklendi'); }) : undefined}
         onSelect={() => { setSel(new Set([menu.m.id])); setMenu(null); }}
         onReport={menu.m.author !== e.account.userId ? () => { setReport(menu.m); setMenu(null); } : undefined}
         onReact={(em) => act(() => e.react(menu.m, menu.m.reactions?.[e.account.userId] === em ? '' : em))}
@@ -285,7 +294,7 @@ function RequestBar({ convId, onClosed, onReport }: { convId: ConvId; onClosed: 
   const drop = async (block: boolean) => { onClosed(); if (block && c.peer) await e.setBlocked(c.peer, true); if (group) await e.updateGroup(convId, { leave: true }); await e.deleteConv(convId); };
   return (
     <div className="safe-bottom border-t border-line bg-panel text-center"><div className="px-4 pb-4 pt-4">
-      <p className="text-[14px] leading-relaxed text-muted">{group ? <>Tanımadığınız biri sizi <b className="font-medium text-ink">{e.titleOf(c)}</b> grubuna ekledi.</> : <><b className="font-medium text-ink">{e.titleOf(c)}</b> size mesaj göndermek istiyor.</>} Kabul edene kadar mesajı gördüğünüzü bilmez.</p>
+      <p className="text-[14px] leading-relaxed text-muted">{group ? <>Tanımadığınız biri sizi <b className="font-medium text-ink">{e.titleOf(c)}</b> {c.channel ? 'kanalına' : 'grubuna'} ekledi.</> : <><b className="font-medium text-ink">{e.titleOf(c)}</b> size mesaj göndermek istiyor.</>} Kabul edene kadar mesajı gördüğünüzü bilmez.</p>
       <div className="mt-3 flex gap-2">
         {!group && <button className="btn-danger flex-1 px-2" onClick={() => void drop(true).catch(toastError)}>Engelle</button>}
         <button className="btn-danger flex-1 px-2" onClick={() => void drop(false).catch(toastError)}>{group ? 'Ayrıl' : 'Sil'}</button>
@@ -329,7 +338,8 @@ function InChatSearch({ convId, q, setQ, onJump }: { convId: ConvId; q: string; 
   );
 }
 
-function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe, onStar, onPin, onInfo, onSelect, onReport, pinned }: {
+function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe, onStar, onPin, onInfo, onSelect, onReport, onSticker, pinned }: {
+  onSticker?: () => void;
   onSelect: () => void; onReport?: () => void;
   m: Message; rect: DOMRect; onClose: () => void; onReply: () => void; onEdit: () => void; onForward: () => void; onReact: (e: string) => void; onCopy: () => void; onDeleteAll: () => void; onDeleteMe: () => void;
   onStar: () => void; onPin: () => void; onInfo: () => void; pinned: boolean;
@@ -365,6 +375,7 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
             {!m.deleted && <button className={item} onClick={onStar}><IcStar size={19} className="text-muted" /> {m.starred ? 'Yıldızı kaldır' : 'Yıldızla'}</button>}
             {!m.deleted && !m.viewOnce && <button className={item} onClick={onPin}><IcPin size={19} className="text-muted" /> {pinned ? 'Sabitlemeyi kaldır' : 'Sabitle'}</button>}
             {mine && !m.deleted && <button className={item} onClick={onInfo}><IcInfo size={19} className="text-muted" /> Bilgi</button>}
+            {onSticker && !m.deleted && <button className={item} onClick={onSticker}><IcStar size={19} className="text-muted" /> Çıkartmalarıma ekle</button>}
             <button className={item} onClick={onSelect}><IcCheck size={19} className="text-muted" /> Seç</button>
             {onReport && !m.deleted && <button className={item} onClick={onReport}><IcFlag size={19} className="text-muted" /> Bildir</button>}
             <button className={`${item} text-danger`} onClick={() => setConfirm(true)}><IcTrash size={19} /> Sil</button>
@@ -383,7 +394,7 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
 function ForwardPicker({ onClose, onPick }: { onClose: () => void; onPick: (id: ConvId) => void }) {
   const e = useEngine();
   const [q, setQ] = useState('');
-  const convs = [...e.convs.values()].filter((c) => !c.left && !c.request && !c.locked).sort((a, b) => b.lastTs - a.lastTs)
+  const convs = [...e.convs.values()].filter((c) => !c.left && !c.request && !c.locked && e.canPost(c)).sort((a, b) => b.lastTs - a.lastTs)
     .map((c) => ({ c, ct: c.peer ? e.contacts.get(c.peer) : undefined, t: e.titleOf(c) }))
     .filter((x) => !q || x.t.toLocaleLowerCase('tr').includes(q.toLocaleLowerCase('tr')));
   return (

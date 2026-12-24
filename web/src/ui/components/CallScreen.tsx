@@ -13,18 +13,18 @@ export function useCalls() {
   return m;
 }
 
-const Btn = ({ onClick, label, on, danger, accept, children }: { onClick: () => void; label: string; on?: boolean; danger?: boolean; accept?: boolean; children: React.ReactNode }) => (
+export const Btn = ({ onClick, label, on, danger, accept, children }: { onClick: () => void; label: string; on?: boolean; danger?: boolean; accept?: boolean; children: React.ReactNode }) => (
   <div className="flex flex-col items-center gap-1.5">
     <button onClick={onClick} aria-label={label} aria-pressed={on}
       className={`focus-ring flex h-14 w-14 items-center justify-center rounded-full transition-colors active:scale-95 ${danger ? 'bg-[#E5484D] text-white hover:bg-[#d13c41]' : accept ? 'bg-accent text-night' : on ? 'bg-ink text-night' : 'bg-white/15 text-white hover:bg-white/25'}`}>{children}</button>
     <span className="text-[11.5px] text-white/75">{label}</span>
   </div>
 );
-const PhoneIcon = ({ rotate }: { rotate?: boolean }) => <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" style={rotate ? { transform: 'rotate(135deg)' } : undefined}><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1Z" /></svg>;
+export const PhoneIcon = ({ rotate }: { rotate?: boolean }) => <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" style={rotate ? { transform: 'rotate(135deg)' } : undefined}><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1Z" /></svg>;
 export const IcPhone = ({ size = 20 }: { size?: number }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1Z" /></svg>;
 export const IcVideo = ({ size = 20, off }: { size?: number; off?: boolean }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3" />{off && <path d="M3 3l18 18" />}</svg>;
 
-function VideoEl({ stream, muted, mirror, className }: { stream?: MediaStream; muted?: boolean; mirror?: boolean; className: string }) {
+export function VideoEl({ stream, muted, mirror, className }: { stream?: MediaStream; muted?: boolean; mirror?: boolean; className: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => { if (ref.current && ref.current.srcObject !== (stream ?? null)) ref.current.srcObject = stream ?? null; }, [stream, stream?.getTracks().length]);
   return <video ref={ref} autoPlay playsInline muted={muted} className={className} style={mirror ? { transform: 'scaleX(-1)' } : undefined} />;
@@ -47,7 +47,7 @@ export function CallScreen() {
   const status = c.phase === 'ended' ? (c.endNote ?? 'Arama sona erdi')
     : c.phase === 'incoming' ? (c.video ? 'Gelen görüntülü arama' : 'Gelen sesli arama')
     : c.phase === 'outgoing' ? 'Çalıyor…' : c.phase === 'connecting' ? 'Bağlanıyor…'
-    : duration((Date.now() - (c.startedAt ?? Date.now())) / 1000);
+    : c.weak ? 'Yeniden bağlanıyor…' : duration((Date.now() - (c.startedAt ?? Date.now())) / 1000);
   const run = (fn: () => Promise<unknown> | void) => () => { Promise.resolve(fn()).catch(toastError); };
 
   return (

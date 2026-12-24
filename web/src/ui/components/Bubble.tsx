@@ -5,6 +5,7 @@ import { bytes, duration, time } from '../format';
 import { Ticks } from './Ticks';
 import { RichText } from './RichText';
 import { PollView } from './Poll';
+import { StickerView } from './Stickers';
 import { IcBlock, IcDownload, IcFile, IcForward, IcPause, IcPlay, IcReply, IcTimer, IcClock } from './icons';
 
 const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u;
@@ -149,7 +150,7 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
 
   const atts = m.viewOnce ? [] : m.attachments ?? [];
   const media = atts.filter((a) => a.kind === 'image' || a.kind === 'video');
-  const emojiOnly = !m.deleted && !m.poll && !atts.length && !m.replyTo && !!m.text && EMOJI_ONLY.test(m.text.trim());
+  const emojiOnly = !m.deleted && !!m.sticker || !m.deleted && !m.poll && !atts.length && !m.replyTo && !!m.text && EMOJI_ONLY.test(m.text.trim());
   const mediaOnly = !m.deleted && media.length > 0 && media.length === atts.length && !m.text;
   const reactions = Object.entries(m.reactions ?? {});
   const counts = reactions.reduce<Record<string, number>>((acc, [, em]) => ({ ...acc, [em]: (acc[em] ?? 0) + 1 }), {});
@@ -229,7 +230,7 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
             )}
             {atts.filter((a) => a.kind === 'audio').map((a) => <AudioAtt key={a.mediaId} a={a} mine={mine} />)}
             {atts.filter((a) => a.kind === 'file').map((a) => <div key={a.mediaId} className="mb-0.5"><FileAtt a={a} /></div>)}
-            {m.poll ? <PollView m={m} /> : emojiOnly ? <p className="text-[42px] leading-[1.15]">{m.text}</p>
+            {m.sticker ? <StickerView s={m.sticker} size={m.sticker.id ? 150 : 170} /> : m.poll ? <PollView m={m} /> : emojiOnly ? <p className="text-[42px] leading-[1.15]">{m.text}</p>
               : m.text ? <p className={`whitespace-pre-wrap break-words msg-text px-0.5 leading-[1.35] ${media.length ? 'pt-1' : ''}`}><RichText text={m.text} mentions={m.mentions} /><span className={`inline-block ${mine ? 'w-[74px]' : 'w-[52px]'} ${m.edited ? 'md:w-[132px]' : ''}`} /></p> : null}
           </>
         )}

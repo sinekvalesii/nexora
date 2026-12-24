@@ -13,6 +13,9 @@ import { StatusList } from '../components/Status';
 import { CallScreen } from '../components/CallScreen';
 import { callsFor } from '../../core/calls';
 import { Toaster } from '../toast';
+import { GroupCallScreen } from '../components/GroupCall';
+import { groupCallsFor } from '../../core/groupcall';
+import { Modal } from '../components/Modal';
 import { Ticks } from '../components/Ticks';
 import { ConvMenu, DeleteDialog, MuteDialog, useConvActions } from '../components/ConvActions';
 import { StarredList } from '../components/Starred';
@@ -35,7 +38,16 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
   const [panel, setPanel] = useState<null | 'settings' | 'new' | 'group'>(null);
   const [view, setView] = useState<'chats' | 'status' | 'archived' | 'starred' | 'requests' | 'locked'>('chats');
   const [ask, setAsk] = useState<{ then: () => void } | null>(null);
+  const [invite, setInvite] = useState<{ admin: string; groupId: string; secret: string } | null>(null);
   const unlockedRef = useRef(false);
+  const join = async () => {
+    const l = invite!; setInvite(null);
+    try {
+      const have = await e.requestJoin(l); if (have) return openRef.current(have);
+      toast('İstek gönderildi. Yönetici çevrimiçi olunca eklenirsiniz.');
+      const id = `g:${l.groupId}`, off = e.subscribe(() => { if (e.convs.has(id)) { off(); openRef.current(id); } }); setTimeout(off, 20_000);
+    } catch (x) { toastError(x); }
+  };
   const unseenStatus = useMemo(() => e.statusGroups().recent.length, [e.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const [jump, setJump] = useState<string | undefined>();
 
@@ -43,6 +55,9 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
     e.onNotify = (n) => notify(e, n, () => openRef.current(n.convId));
     callsFor(e).onIncoming = (c) => {
       if (document.hidden && e.settings.notifications) void showNotification(e.settings.notificationPreview ? e.nameOf(c.peer) : 'Nexora', { body: c.video ? 'Gelen görüntülü arama' : 'Gelen sesli arama', tag: 'nx-call', renotify: true, requireInteraction: true, vibrate: [300, 200, 300, 200, 300] });
+    };
+    groupCallsFor(e).onIncoming = (c) => {
+      if (document.hidden && e.settings.notifications) void showNotification(e.settings.notificationPreview ? e.titleOf(e.convs.get(c.convId)!) : 'Nexora', { body: 'Gelen grup araması', tag: 'nx-call', renotify: true, requireInteraction: true, vibrate: [300, 200, 300, 200, 300] });
     };
     const vis = () => {
       e.onVisible();
@@ -67,15 +82,22 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
   };
   const openRef = useRef(open); openRef.current = open;
   const showLocked = () => (unlockedRef.current ? setView('locked') : setAsk({ then: () => setView('locked') }));
-  // Profil bağlantısı (/u/kullanici) ve uygulama kısayolları (?go=)
+  // Profil (/u/kullanici) ve davet (#davet=) bağlantıları, uygulama kısayolları (?go=)
   useEffect(() => {
-    const u = /^\/u\/([a-z0-9_.]{3,32})$/i.exec(location.pathname)?.[1], go = new URLSearchParams(location.search).get('go');
-    if (location.pathname !== '/' || location.search) history.replaceState(history.state, '', '/');
-    if (go === 'new') setPanel('new'); if (go === 'status' && !e.settings.hideStatus) setView('status');
-    if (!u) return;
-    const go2 = () => void (u.toLowerCase() === e.account.username ? e.openSelfChat() : e.startDirect(u)).then((id) => openRef.current(id)).catch((x) => toast(x.status === 404 ? `@${u} bulunamadı` : x.message, 'error'));
-    if (e.connection === 'online') return go2();
-    const off = e.subscribe(() => { if (e.connection === 'online') { off(); go2(); } }); return () => { off(); };
+    const online = (fn: () => void) => { if (e.connection === 'online') return fn(); const off = e.subscribe(() => { if (e.connection === 'online') { off(); fn(); } }); };
+    const route = (url: URL) => {
+      const u = /^\/u\/([a-z0-9_.]{3,32})$/i.exec(url.pathname)?.[1], go = url.searchParams.get('go');
+      const jn = /^#davet=([a-z0-9_.]{3,32})~([\w-]{8,64})~([\w-]{8,64})$/i.exec(url.hash);
+      if (jn) setInvite({ admin: jn[1], groupId: jn[2], secret: jn[3] });
+      if (go === 'new') setPanel('new'); if (go === 'status' && !e.settings.hideStatus) setView('status');
+      if (u) online(() => void (u.toLowerCase() === e.account.username ? e.openSelfChat() : e.startDirect(u)).then((id) => openRef.current(id)).catch((x) => toast(x.status === 404 ? `@${u} bulunamadı` : x.message, 'error')));
+    };
+    const here = () => { const url = new URL(location.href); if (url.pathname !== '/' || url.search || url.hash) { history.replaceState(history.state, '', '/'); route(url); } };
+    here();
+    window.addEventListener('hashchange', here);
+    // Uygulama açıkken bağlantıya dokunulursa yeniden yüklemeden yönlendir
+    (window as any).launchQueue?.setConsumer((p: any) => { if (p.targetURL) { const url = new URL(p.targetURL); if (url.origin === location.origin) route(url); } });
+    return () => window.removeEventListener('hashchange', here);
   }, [e]);
 
   return (
@@ -112,6 +134,8 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
       {ask && <PasscodeDialog title="Kilitli sohbetler" hint="Devam etmek için Nexora parolanızı girin." onOk={() => { unlockedRef.current = true; const t = ask.then; setAsk(null); t(); }} onClose={() => setAsk(null)} />}
       <Toaster />
       <CallScreen />
+      <GroupCallScreen />
+      {invite && <Modal title="Davet bağlantısı" onClose={() => setInvite(null)}><p className="mb-4 text-[15px] leading-relaxed text-muted"><b className="font-medium text-ink">@{invite.admin}</b> sizi bir gruba veya kanala davet ediyor. Katılınca yönetici kullanıcı adınızı görür.</p><button className="btn-primary w-full" onClick={() => void join()}>Katıl</button></Modal>}
       {panel === 'new' && <NewChat onClose={() => setPanel(null)} onOpen={(id) => { setPanel(null); open(id); }} onGroup={() => setPanel('group')} />}
       {panel === 'group' && <NewGroup onClose={() => setPanel(null)} onOpen={(id) => { setPanel(null); open(id); }} />}
       {panel === 'settings' && <Suspense fallback={null}><Settings onClose={() => setPanel(null)} onLogout={onLogout} onLock={onLock} /></Suspense>}
@@ -239,7 +263,7 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
       <div className="px-3 pb-2">
         <label className="relative block">
           <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"><IcSearch size={17} /></span>
-          <input className="input h-[38px] rounded-full py-0 pl-11 pr-9" placeholder="Ara" value={q} onChange={(x) => setQ(x.target.value)} aria-label="Sohbetlerde ve mesajlarda ara" enterKeyHint="search" />
+          <input className="input h-[38px] rounded-full py-0 pl-11 pr-9" onFocus={() => e.warmSearch()} placeholder="Ara" value={q} onChange={(x) => setQ(x.target.value)} aria-label="Sohbetlerde ve mesajlarda ara" enterKeyHint="search" />
           {q && <button className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-faint hover:text-ink" onClick={() => setQ('')} aria-label="Aramayı temizle"><IcClose size={15} /></button>}
         </label>
         {!q && (

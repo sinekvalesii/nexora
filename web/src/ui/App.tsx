@@ -28,6 +28,7 @@ export function App() {
     void (async () => {
       const has = await Vault.exists().catch(() => false);
       if (!has) return setPhase({ k: 'auth' });
+      void import('./screens/Main'); // hesap modülüyle aynı anda indir
       const engine = await loadAccount().then((A) => A.resume(api)).catch(() => null); // 'açık kal' seçiliyse
       if (engine) await ready(engine).catch(() => setPhase({ k: 'locked' })); else setPhase({ k: 'locked' });
     })();

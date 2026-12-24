@@ -9,13 +9,51 @@ import { randomId } from '../lib/b64';
 export type CallPhase = 'outgoing' | 'incoming' | 'connecting' | 'active' | 'ended';
 export interface CallState {
   id: string; peer: string; video: boolean; outgoing: boolean; phase: CallPhase;
-  startedAt?: number; muted: boolean; camOff: boolean; endNote?: string;
+  startedAt?: number; weak?: boolean; muted: boolean; camOff: boolean; endNote?: string;
   local?: MediaStream; remote?: MediaStream; remoteVideo: boolean; facing: 'user' | 'environment';
 }
 type Sig = Extract<Content, { kind: 'call-offer' | 'call-answer' | 'call-end' }>;
 
 const RING_TIMEOUT_MS = 60_000;
 const OFFER_MAX_AGE_MS = 55_000;
+
+/** Aramalar için ortak yardımcılar (birebir ve grup) */
+export async function getMedia(video: boolean, facing: 'user' | 'environment' = 'user', small = false) {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: video ? { facingMode: facing, width: { ideal: small ? 640 : 1280 }, height: { ideal: small ? 360 : 720 }, frameRate: { ideal: small ? 24 : 30 } } : false,
+    });
+  } catch (err: any) {
+    throw new Error(err?.name === 'NotAllowedError' ? 'Mikrofon/kamera izni verilmedi' : 'Mikrofon veya kamera bulunamadı');
+  }
+}
+/** ICE adaylarının toplanmasını bekle (en fazla 2,5 sn), sonra tam SDP'yi döndür */
+export async function gathered(pc: RTCPeerConnection): Promise<string> {
+  if (pc.iceGatheringState !== 'complete') {
+    await new Promise<void>((res) => {
+      const t = setTimeout(res, 2500);
+      pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+    });
+  }
+  return pc.localDescription!.sdp;
+}
+let iceCache: { list: RTCIceServer[]; until: number } | null = null;
+export async function iceServers(e: Engine): Promise<RTCIceServer[]> {
+  if (iceCache && iceCache.until > Date.now()) return iceCache.list;
+  const list = await e.api.get<{ iceServers: RTCIceServer[] }>('/v1/calls/ice').then((x) => x.iceServers).catch(() => null);
+  if (!list) return [{ urls: 'stun:stun.cloudflare.com:3478' }];
+  iceCache = { list, until: Date.now() + 3600_000 };
+  return list;
+}
+/** Arama sürerken ekran kapanmasın */
+export class ScreenLock {
+  private l: any = null; private on = false;
+  private vis = () => { if (this.on && document.visibilityState === 'visible') void this.take(); };
+  private async take() { try { this.l = await (navigator as any).wakeLock?.request('screen'); if (!this.on) void this.l?.release(); } catch { /* desteklenmiyor */ } }
+  start() { if (this.on) return; this.on = true; document.addEventListener('visibilitychange', this.vis); void this.take(); }
+  stop() { this.on = false; document.removeEventListener('visibilitychange', this.vis); void this.l?.release?.().catch(() => {}); this.l = null; }
+}
 
 export class CallManager {
   call: CallState | null = null;
@@ -24,9 +62,10 @@ export class CallManager {
   private offer: { sdp: string; from: string; device: number } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<() => void>();
-  private ice: RTCIceServer[] | null = null;
   private tone: Tone | null = null;
   onIncoming?: (c: CallState) => void;
+  /** Grup aramasındaysam birebir arama meşgul sayılır */
+  busy: () => boolean = () => false;
 
   constructor(private e: Engine) {
     e.onCall = (from, dev, c, ts) => void this.onSignal(from, dev, c, ts);
@@ -36,50 +75,37 @@ export class CallManager {
   private emit() { this.version++; this.listeners.forEach((l) => l()); }
   private set(p: Partial<CallState>) { if (this.call) { this.call = { ...this.call, ...p }; this.emit(); } }
 
-  private async iceServers(): Promise<RTCIceServer[]> {
-    if (!this.ice) this.ice = (await this.e.api.get<{ iceServers: RTCIceServer[] }>('/v1/calls/ice').catch(() => ({ iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] }))).iceServers;
-    return this.ice;
-  }
-
-  private async media(video: boolean, facing: 'user' | 'environment' = 'user') {
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: video ? { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } : false,
-      });
-    } catch (err: any) {
-      throw new Error(err?.name === 'NotAllowedError' ? 'Mikrofon/kamera izni verilmedi' : 'Mikrofon veya kamera bulunamadı');
-    }
-  }
+  private media = getMedia;
+  private gathered = gathered;
+  private lock = new ScreenLock();
+  private restarts = 0;
 
   private async makePc(local: MediaStream) {
-    const pc = new RTCPeerConnection({ iceServers: await this.iceServers(), bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+    const pc = new RTCPeerConnection({ iceServers: await iceServers(this.e), bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
     local.getTracks().forEach((t) => pc.addTrack(t, local));
     const remote = new MediaStream();
     pc.ontrack = (ev) => { ev.streams[0]?.getTracks().forEach((t) => remote.addTrack(t)); if (!ev.streams[0]) remote.addTrack(ev.track); this.set({ remote, remoteVideo: remote.getVideoTracks().length > 0 }); };
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
-      if (s === 'connected' && this.call && this.call.phase !== 'active') { this.stopTone(); this.clearTimer(); this.set({ phase: 'active', startedAt: Date.now() }); }
-      if (s === 'failed') void this.finish('failed', true, 'Bağlantı kurulamadı');
-      if (s === 'disconnected') setTimeout(() => { if (pc.connectionState === 'disconnected') void this.finish('end', true); }, 8000);
+      if (s === 'connected' && this.call && this.call.phase !== 'active') { this.stopTone(); this.clearTimer(); this.set({ phase: 'active', startedAt: Date.now() }); this.lock.start(); }
+      if (s === 'connected') { this.restarts = 0; if (this.call?.weak) this.set({ weak: false }); }
+      // Wi-Fi ↔ mobil veri geçişinde arama düşmesin: arayan taraf bağlantıyı yeniden kurar
+      if (this.call?.phase === 'active' && (s === 'failed' || s === 'disconnected')) {
+        this.set({ weak: true });
+        setTimeout(() => { if (this.pc === pc && pc.connectionState !== 'connected') void this.recover(pc); }, s === 'failed' ? 0 : 2500);
+      } else if (s === 'failed') void this.finish('failed', true, 'Bağlantı kurulamadı');
     };
     this.pc = pc;
     return pc;
   }
 
-  /** ICE adaylarının toplanmasını bekle (en fazla 2,5 sn), sonra tam SDP'yi döndür */
-  private async gathered(pc: RTCPeerConnection): Promise<string> {
-    if (pc.iceGatheringState !== 'complete') {
-      await new Promise<void>((res) => {
-        const t = setTimeout(res, 2500);
-        pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
-      });
-    }
-    return pc.localDescription!.sdp;
+  private async recover(pc: RTCPeerConnection) {
+    if (this.call?.outgoing && this.restarts < 3) { this.restarts++; await this.renegotiate(true).catch(() => {}); }
+    setTimeout(() => { if (this.pc === pc && pc.connectionState !== 'connected') { if (this.call?.outgoing && this.restarts < 3) void this.recover(pc); else void this.finish('end', true, 'Bağlantı koptu'); } }, this.call?.outgoing ? 8000 : 26_000);
   }
 
   async start(peer: string, video: boolean) {
-    if (this.call) throw new Error('Zaten bir aramadasınız');
+    if (this.call || this.busy()) throw new Error('Zaten bir aramadasınız');
     const id = randomId();
     this.call = { id, peer, video, outgoing: true, phase: 'outgoing', muted: false, camOff: false, remoteVideo: false, facing: 'user' };
     this.emit();
@@ -151,9 +177,9 @@ export class CallManager {
     c.local.addTrack(nt);
     this.set({ facing, local: c.local });
   }
-  private async renegotiate() {
+  private async renegotiate(iceRestart = false) {
     const c = this.call; if (!c || !this.pc) return;
-    await this.pc.setLocalDescription(await this.pc.createOffer());
+    await this.pc.setLocalDescription(await this.pc.createOffer({ iceRestart }));
     const sdp = await this.gathered(this.pc);
     await this.e.sendSignal(c.peer, { kind: 'call-offer', callId: c.id, ts: Date.now(), video: true, sdp });
   }
@@ -173,7 +199,7 @@ export class CallManager {
       if (!this.e.isKnown(from)) return;
       if (Date.now() - serverTs > OFFER_MAX_AGE_MS) { void this.e.logCall(from, { video: s.video, outgoing: false, missed: true }); return; }
       if (this.e.blocked.has(from)) return;
-      if (this.call) { void this.e.sendSignal(from, { kind: 'call-end', callId: s.callId, reason: 'busy' }).catch(() => {}); void this.e.logCall(from, { video: s.video, outgoing: false, missed: true }); return; }
+      if (this.call || this.busy()) { void this.e.sendSignal(from, { kind: 'call-end', callId: s.callId, reason: 'busy' }).catch(() => {}); void this.e.logCall(from, { video: s.video, outgoing: false, missed: true }); return; }
       this.offer = { sdp: s.sdp, from, device };
       this.call = { id: s.callId, peer: from, video: s.video, outgoing: false, phase: 'incoming', muted: false, camOff: false, remoteVideo: false, facing: 'user' };
       this.tone = new Tone('ring');
@@ -200,7 +226,7 @@ export class CallManager {
 
   private async finish(reason: string, _local: boolean, note?: string) {
     const c = this.call; if (!c) return;
-    this.stopTone(); this.clearTimer();
+    this.stopTone(); this.clearTimer(); this.lock.stop(); this.restarts = 0;
     c.local?.getTracks().forEach((t) => t.stop());
     this.pc?.close(); this.pc = null; this.offer = null;
     const seconds = c.startedAt ? Math.round((Date.now() - c.startedAt) / 1000) : 0;
@@ -217,7 +243,7 @@ export class CallManager {
 }
 
 /** Zil ve geri arama sesi: dosya indirmeden WebAudio ile üretilir */
-class Tone {
+export class Tone {
   private ctx: AudioContext | null = null;
   private t: ReturnType<typeof setInterval> | null = null;
   constructor(kind: 'ring' | 'ringback') {

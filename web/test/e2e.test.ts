@@ -242,6 +242,75 @@ describe('Nexora E2EE', () => {
     const use = await alice.e.storageUsage(); expect(use.text).toBeGreaterThan(0);
   });
 
+  it('zamanlanmış mesaj: sunucu ve alıcı vaktinden önce okuyamaz, gönderen kapalıyken teslim edilir, iptal çalışır', async () => {
+    const convBA = `d:${alice.e.account.userId}`;
+    await expect(alice.e.scheduleMessage(convAB, { text: 'erken' }, Date.now() + 1000)).rejects.toThrow('İleri bir zaman');
+    const sent: string[] = [];
+    const it1 = await alice.e.scheduleMessage(convAB, { text: 'GIZLI-ZAMANLI doğum günün kutlu olsun', silent: true }, Date.now() + 40_000);
+    const it2 = await alice.e.scheduleMessage(convAB, { text: 'iptal edilecek' }, Date.now() + 40_000);
+    await waitFor(async () => (await bob.e.vault.keys('sealed:')).length === 2);
+    expect(await allRowsText()).not.toContain('GIZLI-ZAMANLI');
+    expect(JSON.stringify(await bob.e.vault.list('sealed:'))).not.toContain('GIZLI-ZAMANLI');
+    expect(await bob.e.getMessage(it1.id)).toBeUndefined();
+    // Anahtar tek başına alıcıda işe yarar; iptal edilince alıcıdaki kilitli metin silinir
+    await alice.e.cancelScheduled(it2.id);
+    await waitFor(async () => (await bob.e.vault.keys('sealed:')).length === 1);
+    expect((await db.query('SELECT 1 FROM scheduled')).rowCount).toBe(1);
+    // Vakti geldi: gönderen çevrimdışıyken sunucu anahtarı bırakır
+    alice.e.stop(); bob.e.onNotify = (n) => sent.push(n.body);
+    await db.query("UPDATE scheduled SET deliver_at = now() - interval '1 second'");
+    await alice.api.put('/v1/scheduled/tetik00001', { recipients: [], key: 'QUJD', deliverAt: Date.now() + 100 }); // zamanlayıcıyı kur
+    await waitFor(async () => (await bob.e.getMessage(it1.id))?.text === 'GIZLI-ZAMANLI doğum günün kutlu olsun');
+    expect((await bob.e.getMessage(it1.id))!.convId).toBe(convBA);
+    bob.e.onNotify = undefined;
+    await alice.e.start();
+    await waitFor(async () => !!(await alice.e.getMessage(it1.id)) && alice.e.scheduled.size === 0);
+    expect((await alice.e.getMessage(it1.id))!.author).toBe(alice.e.account.userId);
+  });
+
+  it('kanal ve davet bağlantısı: aboneler birbirini görmez, yazamaz; geçmiş gelir; sır sunucuya gitmez', async () => {
+    const ch = await alice.e.createGroup('GIZLI-KANAL', [], true);
+    await alice.e.sendMessage(ch, { text: 'ilk duyuru' });
+    const link = alice.e.inviteLink(ch, 'https://x')!;
+    const [admin, groupId, secret] = link.split('#davet=')[1].split('~');
+    expect(await bob.e.requestJoin({ admin, groupId, secret: 'yanlis' })).toBeNull();
+    await new Promise((r) => setTimeout(r, 500)); expect(bob.e.convs.has(ch)).toBe(false);
+    for (const u of [bob, carol]) { await u.e.requestJoin({ admin, groupId, secret }); await waitFor(async () => (await u.e.convs.has(ch)) && (await u.e.loadMessages(ch)).some((m) => m.text === 'ilk duyuru')); }
+    const cb = bob.e.convs.get(ch)!;
+    expect(cb.channel).toBe(true); expect(cb.request).toBeUndefined(); expect(cb.unread).toBe(0);
+    expect(cb.members).not.toContain(carol.e.account.userId); // diğer aboneyi bilmez
+    expect(alice.e.convs.get(ch)!.members!.length).toBe(3);
+    await expect(bob.e.sendMessage(ch, { text: 'x' })).rejects.toThrow('yalnızca yöneticiler');
+    // Değiştirilmiş istemci yazsa bile alıcılar kabul etmez
+    await (bob.e as any).deliver(bob.e.destOf(ch), { kind: 'msg', id: 'sahte-kanal', ts: Date.now(), dest: bob.e.destOf(ch), text: 'spam' });
+    const p = await alice.e.sendMessage(ch, { text: 'ikinci' });
+    await waitFor(async () => !!(await bob.e.getMessage(p!.id)) && !!(await carol.e.getMessage(p!.id)));
+    expect(await alice.e.getMessage('sahte-kanal')).toBeUndefined();
+    await bob.e.updateGroup(ch, { leave: true });
+    await waitFor(() => alice.e.convs.get(ch)!.members!.length === 2);
+    const dump = await allRowsText();
+    for (const x of ['GIZLI-KANAL', secret, groupId]) expect(dump).not.toContain(x);
+    await alice.e.setInvite(ch); // bağlantı yenilenince eskisi çalışmaz
+    await bob.e.requestJoin({ admin, groupId, secret }); await new Promise((r) => setTimeout(r, 500));
+    expect(alice.e.convs.get(ch)!.members).not.toContain(bob.e.account.userId);
+  });
+
+  it('gruptan ayrılan üye listeden düşer; çıkartma; sessiz grup etiketi', async () => {
+    const g = await alice.e.createGroup('Ayrılma', [bob.username, carol.username]);
+    await waitFor(() => bob.e.convs.has(g) && carol.e.convs.has(g));
+    const st = await alice.e.sendMessage(g, { sticker: { id: 'nx:selam' } });
+    await waitFor(async () => (await bob.e.getMessage(st!.id))?.sticker?.id === 'nx:selam');
+    expect(await alice.e.sendMessage(g, { sticker: { data: 'data:image/svg+xml;base64,PHN2Zz4=' } })).toBeUndefined();
+    await bob.e.setConvFlags(g, { muted: true });
+    const tag = await (alice.e as any).pushTag(alice.e.destOf(g), bob.e.account.userId);
+    await waitFor(async () => (await db.query('SELECT 1 FROM push_mutes WHERE tag=$1', [tag])).rowCount === 1);
+    expect(await (alice.e as any).pushTag(alice.e.destOf(g), carol.e.account.userId)).not.toBe(tag);
+    await bob.e.setConvFlags(g, { muted: false });
+    await waitFor(async () => (await db.query('SELECT 1 FROM push_mutes WHERE tag=$1', [tag])).rowCount === 0);
+    await carol.e.updateGroup(g, { leave: true });
+    await waitFor(() => !alice.e.convs.get(g)!.members!.includes(carol.e.account.userId) && !bob.e.convs.get(g)!.members!.includes(carol.e.account.userId));
+  });
+
   it('kaybolan mesajlar süre dolunca yerelden silinir', async () => {
     await alice.e.setTimer(convAB, 1);
     const convBA = `d:${alice.e.account.userId}`;

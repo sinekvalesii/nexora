@@ -5,13 +5,16 @@ import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import * as OTPAuth from 'otpauth';
 import type { WebSocket } from 'ws';
 import pg from 'pg';
 import { Db, tx } from './db.js';
 import { allowedEndpoint, createPusher, vapidKeys, webPushSender, type PushSender } from './push.js';
+import { createScheduler } from './schedule.js';
+import { iceProvider, type TurnConfig } from './turn.js';
 import { burnPasswordTime, hashPassword, randomToken, safeEqual, sha256, sniffImage, verifyPassword } from './security.js';
 
 export interface Config {
@@ -30,7 +33,9 @@ export interface Config {
   mediaTtlDays?: number;
   pushSender?: PushSender;         // testler için
   androidCertSha256?: string[];    // Android uygulamasının imza parmak izleri (assetlinks.json)
-  iceServers?: { urls: string | string[]; username?: string; credential?: string }[];
+turn?: TurnConfig;
+  adminUsernames?: string[];       // şikâyetleri uygulama içinden inceleyebilecek hesaplar
+  contactEmail?: string;           // yasal sayfalarda gösterilecek adres
 }
 
 interface Auth { userId: string; deviceId: number; csrf: string; tokenHash: string }
@@ -56,6 +61,7 @@ const deviceSchema = z.object({
 const usernameSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9_.]{3,32}$/, 'Kullanıcı adı 3-32 karakter: a-z 0-9 _ .');
 const passwordSchema = z.string().min(10, 'Parola en az 10 karakter olmalı').max(256);
 const uuidSchema = z.string().uuid();
+const tagSchema = z.string().regex(/^[\w-]{16,43}$/);
 
 export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
   const app = Fastify({
@@ -249,7 +255,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
 
   app.get('/v1/auth/session', authed, async (req) => {
     const { rows } = await db.query('SELECT * FROM users WHERE id=$1', [req.auth!.userId]);
-    return { userId: req.auth!.userId, deviceId: req.auth!.deviceId, csrf: req.auth!.csrf, user: { ...publicUser(rows[0]), totpEnabled: rows[0].totp_enabled, lastSeenVisibility: rows[0].last_seen_visibility, termsAccepted: !!rows[0].terms_accepted_at } };
+    return { userId: req.auth!.userId, deviceId: req.auth!.deviceId, csrf: req.auth!.csrf, user: { ...publicUser(rows[0]), totpEnabled: rows[0].totp_enabled, lastSeenVisibility: rows[0].last_seen_visibility, termsAccepted: !!rows[0].terms_accepted_at, admin: admins.has(rows[0].username) || undefined } };
   });
 
   app.post('/v1/auth/logout', authed, async (req, reply) => {
@@ -356,6 +362,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
   // ================= MESAJLAR (yalnızca şifreli zarflar) =================
   const sendSchema = z.object({
     online: z.boolean().optional(),
+    pushTag: tagSchema.optional(),              // sohbetin alıcıya özel, geri çevrilemez etiketi: alıcı sohbeti sessize aldıysa uyandırılmaz
     push: z.enum(['msg', 'call']).optional(),   // uygulama kapalıysa uyandırma ipucu (içerik taşımaz)
     messages: z.array(z.object({ deviceId: z.number().int().min(1), registrationId: z.number().int(), type: z.union([z.literal(1), z.literal(3)]), body: b64(300_000) })).min(0).max(8),
   });
@@ -387,8 +394,32 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const vals: unknown[] = []; const ph: string[] = [];
     body.messages.forEach((m, i) => { const b = i * 6; vals.push(to, m.deviceId, me.userId, me.deviceId, m.type, m.body); ph.push(`($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6})`); });
     const ins = await db.query(`INSERT INTO envelopes (recipient_id, recipient_dev, sender_id, sender_dev, type, body) VALUES ${ph.join(',')} RETURNING id, recipient_dev, extract(epoch from server_ts)*1000 AS ts`, vals);
-    for (const r of ins.rows) { hub.notifyQueued(to, r.recipient_dev); if (body.push) pusher.queued(to, r.recipient_dev, Number(r.id), body.push); }
+    for (const r of ins.rows) { hub.notifyQueued(to, r.recipient_dev); if (body.push) pusher.queued(to, r.recipient_dev, Number(r.id), body.push, body.pushTag); }
     return { ok: true, serverTs: Number(ins.rows[0].ts) };
+  });
+
+  // ================= ZAMANLANMIŞ MESAJ ANAHTARLARI =================
+  const scheduler = createScheduler(db, (u, d, id, push, tag) => { hub.notifyQueued(u, d); if (push) pusher.queued(u, d, id, 'msg', tag); });
+  app.addHook('onReady', async () => { await scheduler.boot(); });
+  app.addHook('onClose', async () => scheduler.close());
+  const schedId = z.string().regex(/^[\w-]{8,64}$/);
+  app.put('/v1/scheduled/:id', authed, async (req, reply) => {
+    const id = schedId.parse((req.params as any).id);
+    const b = z.object({ recipients: z.array(uuidSchema).max(256), key: b64(64), deliverAt: z.number().int(), push: z.boolean().default(true), tags: z.record(uuidSchema, tagSchema).optional() }).parse(req.body);
+    if (b.deliverAt < Date.now() - 60_000 || b.deliverAt > Date.now() + 366 * 86400_000) return reply.code(400).send({ error: 'bad_time', message: 'Zaman en fazla bir yıl sonrası olabilir' });
+    const n = await db.query('SELECT count(*)::int AS n FROM scheduled WHERE sender_id=$1', [req.auth!.userId]);
+    if (n.rows[0].n >= 100) return reply.code(409).send({ error: 'limit', message: 'En fazla 100 zamanlanmış mesajınız olabilir' });
+    const r = await db.query(`INSERT INTO scheduled (id, sender_id, recipients, key, push, tags, deliver_at) VALUES ($1,$2,$3,$4,$5,$6, to_timestamp($7/1000.0)) ON CONFLICT DO NOTHING`,
+      [id, req.auth!.userId, b.recipients, b.key, b.push, b.tags ? JSON.stringify(b.tags) : null, b.deliverAt]);
+    if (!r.rowCount) return reply.code(409).send({ error: 'exists', message: 'Bu mesaj zaten zamanlanmış' });
+    scheduler.arm(b.deliverAt);
+    return { ok: true };
+  });
+  // Anahtar silinince alıcıdaki kilitli metin bir daha açılamaz
+  app.delete('/v1/scheduled/:id', authed, async (req, reply) => {
+    const r = await db.query('DELETE FROM scheduled WHERE id=$1 AND sender_id=$2', [schedId.parse((req.params as any).id), req.auth!.userId]);
+    if (!r.rowCount) return reply.code(404).send({ error: 'not_found', message: 'Bu mesaj gönderilmiş veya iptal edilmiş' });
+    return { ok: true };
   });
 
   // ================= MEDYA (istemcide şifreli) =================
@@ -538,13 +569,48 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
       ON CONFLICT (user_id, device_id) DO UPDATE SET endpoint=$3, p256dh=$4, auth=$5, created_at=now()`, [req.auth!.userId, req.auth!.deviceId, b.endpoint, b.p256dh, b.auth]);
     return { ok: true };
   });
+  app.put('/v1/push/mutes', authed, async (req) => {
+    const { mutes } = z.object({ mutes: z.array(z.object({ tag: tagSchema, until: z.number().int().optional() })).max(1000) }).parse(req.body);
+    const me = req.auth!;
+    await tx(db, async (c) => {
+      await c.query('DELETE FROM push_mutes WHERE user_id=$1 AND device_id=$2', [me.userId, me.deviceId]);
+      if (mutes.length) await c.query(`INSERT INTO push_mutes (user_id, device_id, tag, until) SELECT $1, $2, x.tag, to_timestamp(x.until/1000.0) FROM jsonb_to_recordset($3::jsonb) AS x(tag text, until float8) ON CONFLICT DO NOTHING`, [me.userId, me.deviceId, JSON.stringify(mutes)]);
+    });
+    return { ok: true };
+  });
   app.delete('/v1/push', authed, async (req) => {
     await db.query('DELETE FROM push_subs WHERE user_id=$1 AND device_id=$2', [req.auth!.userId, req.auth!.deviceId]);
     return { ok: true };
   });
 
   // WebRTC için STUN/TURN sunucuları. Ücretsiz STUN varsayılan; TURN isteğe bağlı (ICE_SERVERS ortam değişkeni, JSON)
-  app.get('/v1/calls/ice', authed, async () => ({ iceServers: cfg.iceServers ?? [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] }));
+  const ice = iceProvider(cfg.turn ?? {});
+  app.get('/v1/calls/ice', authed, async (req) => ({ iceServers: await ice.get((m) => req.log.warn({ m }, 'TURN alınamadı')), relay: ice.relay }));
+
+  // ================= YÖNETİM (şikâyet inceleme) =================
+  const admins = new Set((cfg.adminUsernames ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean));
+  const isAdmin = async (id: string) => admins.size > 0 && admins.has((await db.query('SELECT username FROM users WHERE id=$1', [id])).rows[0]?.username);
+  const adminOnly = { preHandler: [requireAuth, async (req: FastifyRequest, reply: FastifyReply) => { if (!(await isAdmin(req.auth!.userId))) return reply.code(404).send({ error: 'not_found', message: 'Bulunamadı' }); }] };
+  app.get('/v1/admin/reports', adminOnly, async () => {
+    const { rows } = await db.query(`SELECT r.id, r.reason, r.message, r.note, r.created_at, r.resolution, u.id AS uid, u.username, u.display_name, u.suspended,
+        (SELECT count(DISTINCT reporter_id)::int FROM reports x WHERE x.reported_id = u.id) AS reporters
+      FROM reports r JOIN users u ON u.id = r.reported_id
+      ORDER BY (r.resolved_at IS NULL) DESC, (r.reason = 'child_safety') DESC, r.created_at DESC LIMIT 200`);
+    return { reports: rows.map((r) => ({ id: Number(r.id), reason: r.reason, message: r.message, note: r.note, createdAt: r.created_at, resolution: r.resolution, reporters: r.reporters, user: { id: r.uid, username: r.username, displayName: r.display_name, suspended: r.suspended } })) };
+  });
+  app.post('/v1/admin/reports/:id', adminOnly, async (req, reply) => {
+    const id = z.coerce.number().int().parse((req.params as any).id);
+    const { action } = z.object({ action: z.enum(['dismiss', 'suspend', 'restore']) }).parse(req.body);
+    const { rows } = await db.query('SELECT reported_id FROM reports WHERE id=$1', [id]);
+    if (!rows[0]) return reply.code(404).send({ error: 'not_found', message: 'Bildirim bulunamadı' });
+    const uid = rows[0].reported_id as string;
+    if (action === 'suspend' && await isAdmin(uid)) return reply.code(400).send({ error: 'admin', message: 'Yönetici hesabı askıya alınamaz' });
+    if (action !== 'dismiss') await db.query('UPDATE users SET suspended=$2 WHERE id=$1', [uid, action === 'suspend']);
+    if (action === 'suspend') { await db.query('DELETE FROM sessions WHERE user_id=$1', [uid]); await db.query('DELETE FROM push_subs WHERE user_id=$1', [uid]); hub.kickUser(uid, -1); }
+    await db.query('UPDATE reports SET resolved_at=now(), resolution=$2 WHERE id=$1', [id, action]);
+    req.log.warn({ action, report: id }, 'yönetici işlemi');
+    return { ok: true };
+  });
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { ok: true }; });
   // Veritabanına dokunmayan hafif uyanık tutma ucu (Neon'u gereksiz yere uyandırmaz)
   app.get('/v1/ping', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (_req, reply) => { reply.header('cache-control', 'no-store'); return { ok: true }; });
@@ -568,7 +634,12 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
       if (/\/assets\//.test(path)) res.header('cache-control', 'public, max-age=31536000, immutable');
       else res.header('cache-control', 'no-cache');
     } });
-    for (const p of ['gizlilik', 'kosullar', 'cocuk-guvenligi', 'hesap-silme']) app.get(`/${p}`, (_r, reply) => reply.header('cache-control', 'no-cache').sendFile(`yasal/${p}.html`));
+    for (const p of ['gizlilik', 'kosullar', 'cocuk-guvenligi', 'hesap-silme']) {
+      const file = join(cfg.webDist, 'yasal', `${p}.html`); if (!existsSync(file)) continue;
+      const mail = cfg.contactEmail && /^[^\s<>"'&]+@[^\s<>"'&]+$/.test(cfg.contactEmail) ? cfg.contactEmail : null;
+      const html = readFileSync(file, 'utf8').replace(/<!--c-->[\s\S]*?<!--\/c-->/g, (m) => (mail ? `<a href="mailto:${mail}">${mail}</a>` : m));
+      app.get(`/${p}`, (_r, reply) => reply.header('cache-control', 'no-cache').type('text/html; charset=utf-8').send(html));
+    }
     app.get('/u/:name', (_r, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html')); // profil bağlantısı (kullanıcı adında nokta olabilir)
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/v1/') || req.method !== 'GET' || /\.[a-z0-9]+(\?|$)/i.test(req.url)) return reply.code(404).send({ error: 'not_found', message: 'Bulunamadı' });

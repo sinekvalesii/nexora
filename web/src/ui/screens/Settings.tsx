@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState , lazy, Suspense } from 'react';
 import { useEngine } from '../useEngine';
 import { Avatar } from '../components/Avatar';
 import { ErrorText, Modal, Toggle } from '../components/Modal';
@@ -15,7 +15,7 @@ import { WALLPAPERS, type Wallpaper } from '../../core/types';
 import { IcImage, IcFile } from '../components/icons';
 import { toast, toastError } from '../toast';
 
-type Sec = 'menu' | 'profile' | 'privacy' | 'security' | 'devices' | 'notifications' | 'backup' | 'chats' | 'storage' | 'about';
+type Sec = 'menu' | 'profile' | 'privacy' | 'security' | 'devices' | 'notifications' | 'backup' | 'chats' | 'storage' | 'about' | 'admin';
 
 export default function Settings({ onClose, onLogout, onLock }: { onClose: () => void; onLogout: () => Promise<void>; onLock: () => void }) {
   const e = useEngine();
@@ -24,7 +24,7 @@ export default function Settings({ onClose, onLogout, onLock }: { onClose: () =>
   const [me, setMe] = useState<any>();
   const reload = useCallback(() => e.api.get('/v1/auth/session').then((s) => setMe(s.user)).catch(toastError), [e]);
   useEffect(() => { void reload(); }, [reload]);
-  const titles: Record<Sec, string> = { menu: 'Ayarlar', profile: 'Profil', privacy: 'Gizlilik', security: 'Güvenlik merkezi', devices: 'Bağlı cihazlar', notifications: 'Bildirimler', backup: 'Şifreli yedekleme', chats: 'Sohbetler', storage: 'Depolama', about: 'Yardım ve hakkında' };
+  const titles: Record<Sec, string> = { menu: 'Ayarlar', profile: 'Profil', privacy: 'Gizlilik', security: 'Güvenlik merkezi', devices: 'Bağlı cihazlar', notifications: 'Bildirimler', backup: 'Şifreli yedekleme', chats: 'Sohbetler', storage: 'Depolama', about: 'Yardım ve hakkında', admin: 'Yönetim' };
   const items: [Sec, string, string, typeof IcUser][] = [
     ['profile', 'Profil', 'Ad, hakkında, profil fotoğrafı', IcUser],
     ['privacy', 'Gizlilik', 'Son görülme, okundu bilgisi, engellenenler', IcEye],
@@ -35,6 +35,7 @@ export default function Settings({ onClose, onLogout, onLock }: { onClose: () =>
     ['storage', 'Depolama', 'Yer kaplayan medyayı bulun ve silin', IcFile],
     ['backup', 'Şifreli yedekleme', 'Yedeği dışa aktar veya geri yükle', IcDownload],
     ['about', 'Yardım ve hakkında', 'Koşullar, gizlilik, güvenlik standartları', IcUser],
+    ...(e.isAdmin ? [['admin', 'Yönetim', 'Kullanıcı bildirimlerini inceleyin', IcShield] as any] : []),
   ];
   return (
     <div className="fixed inset-0 z-40 flex justify-start bg-black/50" onMouseDown={(x) => { if (x.target === x.currentTarget) onClose(); }}>
@@ -69,6 +70,7 @@ export default function Settings({ onClose, onLogout, onLock }: { onClose: () =>
           {sec === 'chats' && <Chats />}
           {sec === 'storage' && <StorageSec />}
           {sec === 'about' && <About />}
+          {sec === 'admin' && <Suspense fallback={null}><AdminPanel /></Suspense>}
         </div>
       </div>
     </div>
@@ -139,6 +141,7 @@ function Profile({ me, reload }: { me: any; reload: () => Promise<void> }) {
   );
 }
 
+const AdminPanel = lazy(() => import('../components/AdminPanel'));
 function ShareLink() {
   const e = useEngine();
   const url = `${location.origin}/u/${e.account.username}`;
@@ -391,7 +394,7 @@ function Notifications() {
       <Toggle label="Bildirimler" checked={s.notifications} onChange={(v) => void e.updateSettings({ notifications: v }).then(() => syncPush(e)).catch(toastError)} />
       <Toggle label="Mesaj önizlemesi" hint="Uygulama açıkken gelen bildirimlerde gönderen ve içerik gösterilir. Kapalıyken yalnızca 'Yeni mesaj' yazar." checked={s.notificationPreview} onChange={(v) => void e.updateSettings({ notificationPreview: v })} />
       <Toggle label="Ses" checked={s.sound} onChange={(v) => void e.updateSettings({ sound: v })} />
-      <p className="mt-2 text-xs leading-relaxed text-muted">{pushSupported() ? 'Uygulama kapalıyken bildirimler Google, Mozilla veya Apple\'ın bildirim servisiyle gelir. Bu servise mesaj içeriği ve gönderen iletilmez; bu yüzden sessize aldığınız sohbetler de kapalıyken "Yeni mesaj" bildirimi verebilir.' : 'Bu tarayıcı kapalıyken bildirimi desteklemiyor. iPhone\'da önce Paylaş → Ana Ekrana Ekle ile yükleyin.'}</p>
+      <p className="mt-2 text-xs leading-relaxed text-muted">{pushSupported() ? 'Uygulama kapalıyken bildirimler Google, Mozilla veya Apple\'ın bildirim servisiyle gelir. Bu servise mesaj içeriği ve gönderen iletilmez. Sessize aldığınız sohbetler kapalıyken de bildirim vermez; grupta sizden bahsedilirse verir.' : 'Bu tarayıcı kapalıyken bildirimi desteklemiyor. iPhone\'da önce Paylaş → Ana Ekrana Ekle ile yükleyin.'}</p>
     </Section>
   );
 }

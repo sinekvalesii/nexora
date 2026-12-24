@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 type T = { id: number; text: string; kind: 'info' | 'error'; action?: { label: string; run: () => void } };
 let items: T[] = []; let seq = 0; const subs = new Set<() => void>();
 export function toast(text: string, kind: T['kind'] = 'info', action?: T['action']) {
-  const t = { id: ++seq, text, kind, action }; items = [...items, t]; subs.forEach((s) => s());
+  const t = { id: ++seq, text, kind, action }; items = [...items.filter((x) => x.action), t].slice(-2); subs.forEach((s) => s());
   setTimeout(() => { items = items.filter((x) => x.id !== t.id); subs.forEach((s) => s()); }, action ? 6000 : 4000);
 }
 export const toastError = (e: unknown) => { console.warn('[nexora]', (e as any)?.message); toast((e as any)?.message ?? 'Bir hata oluştu', 'error'); };

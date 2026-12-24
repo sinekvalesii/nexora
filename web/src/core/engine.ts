@@ -6,7 +6,8 @@ import { SignalStore } from '../crypto/signal-store';
 import * as P from '../crypto/protocol';
 import { decryptMedia, encryptMedia } from '../crypto/media';
 import { plainText } from './richtext';
-import type { Account, Attachment, Contact, Content, Conversation, ConvId, Dest, Folder, Message, Poll, ReplyRef, Settings, Status } from './types';
+import { openSealed, seal } from '../crypto/seal';
+import type { Account, Attachment, Contact, Content, Conversation, ConvId, Dest, Folder, Message, Poll, ReplyRef, Scheduled, Settings, Status, Sticker } from './types';
 import { DEFAULT_SETTINGS } from './types';
 
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -38,6 +39,8 @@ export class Engine {
   onKicked?: () => void;
   /** Arama sinyalleri (Signal ile şifreli gelir) arama yöneticisine iletilir */
   onCall?: (from: string, fromDevice: number, c: Extract<Content, { kind: 'call-offer' | 'call-answer' | 'call-end' }>, serverTs: number) => void;
+  onGroupCall?: (from: string, c: Extract<Content, { kind: 'gcall' }>, serverTs: number) => void;
+  scheduled = new Map<string, Scheduled>();
   private envTs = 0;
 
   private listeners = new Set<Listener>();
@@ -58,7 +61,15 @@ export class Engine {
   // ---------------- durum aboneliği ----------------
   subscribe = (l: Listener) => { this.listeners.add(l); return () => this.listeners.delete(l); };
   getVersion = () => this.version;
-  private emit() { this.version++; for (const l of this.listeners) l(); }
+  // İlk değişiklik hemen, ardından gelenler ~2 karede bir toplu çizilir (yoğun mesaj akışında arayüz donmaz)
+  private emitT: ReturnType<typeof setTimeout> | null = null;
+  private emitDirty = false;
+  private flushEmit() { this.version++; for (const l of [...this.listeners]) l(); }
+  private emit() {
+    if (this.emitT) { this.emitDirty = true; return; }
+    this.flushEmit();
+    this.emitT = setTimeout(() => { this.emitT = null; if (this.emitDirty) { this.emitDirty = false; this.emit(); } }, 32);
+  }
 
   // ---------------- başlatma ----------------
   async load() {
@@ -66,6 +77,7 @@ export class Engine {
     for (const { value } of await this.vault.list<Conversation>('conv:')) this.convs.set(value.id, value);
     for (const { value } of await this.vault.list<Contact>('contact:')) { this.contacts.set(value.userId, value); if (value.blocked) this.blocked.add(value.userId); }
     for (const { value } of await this.vault.list<Status>('status:')) if (value.expiresAt > Date.now()) this.statuses.set(value.id, value); else void this.vault.delete(`status:${value.id}`);
+    for (const { value } of await this.vault.list<Scheduled>('sched:')) this.scheduled.set(value.id, value);
     this.emit();
   }
 
@@ -84,7 +96,7 @@ export class Engine {
 
   stop() {
     this.stopped = true; clearTimeout(this.retryT);
-    this.timers.forEach(clearInterval); this.timers = [];
+    this.timers.forEach(clearInterval); this.timers = []; if (this.emitT) clearTimeout(this.emitT); this.emitT = null;
     this.ws?.close(); this.ws = null;
     this.connection = 'offline';
   }
@@ -114,6 +126,7 @@ export class Engine {
 
   // ---------------- WebSocket ----------------
   termsNeeded = false;
+  isAdmin = false;
   private booted = false;
   async acceptTerms() { await this.api.post('/v1/me/accept-terms'); this.termsNeeded = false; this.emit(); }
   /** Oturumu arka planda doğrula: uygulama, sunucuyu beklemeden (çevrimdışıyken de) yerel verilerle açılır */
@@ -121,7 +134,7 @@ export class Engine {
     try {
       const s = await this.api.get('/v1/auth/session');
       if (s.userId !== this.account.userId || s.deviceId !== this.account.deviceId) throw new ApiError(401, 'mismatch', '');
-      this.termsNeeded = s.user?.termsAccepted === false;
+      this.termsNeeded = s.user?.termsAccepted === false; this.isAdmin = !!s.user?.admin;
       return true;
     } catch (e: any) {
       if (this.stopped) return false;
@@ -147,7 +160,7 @@ export class Engine {
       this.subscribePresence();
       void this.flushOutbox();
       if (!this.booted) {
-        this.booted = true; void this.maintenance();
+        this.booted = true; void this.maintenance(); void this.syncPushMutes().catch(() => {});
         void this.api.get<{ blocked: string[] }>('/v1/blocks').then((b) => { this.blocked = new Set(b.blocked); this.emit(); }).catch(() => {});
       }
     };
@@ -183,6 +196,12 @@ export class Engine {
       if (this.seen.has(e.id)) { this.ws?.send(JSON.stringify({ t: 'ack', ids: [e.id] })); return; }
       this.seen.add(e.id); if (this.seen.size > 5000) this.seen = new Set([...this.seen].slice(-2500));
     }
+    if (e.type === 9) {
+      this.envTs = e.ts || Date.now();
+      try { await this.releaseScheduled(e.senderId, JSON.parse(atob(e.body))); } catch (err: any) { console.warn('[nexora] zamanlı mesaj açılamadı', err?.message); }
+      if (e.id) this.ws?.send(JSON.stringify({ t: 'ack', ids: [e.id] }));
+      return;
+    }
     let content: Content | null = null;
     try {
       const pt = await P.decryptFrom(this.store, e.senderId, e.senderDevice, e.type, e.body);
@@ -199,7 +218,7 @@ export class Engine {
   }
 
   // ---------------- gönderim (Sesame benzeri çoklu cihaz yayılımı) ----------------
-  private async encryptToUser(userId: string, plaintext: Uint8Array, online = false, push?: PushHint) {
+  private async encryptToUser(userId: string, plaintext: Uint8Array, online = false, push?: PushHint, pushTag?: string) {
     for (let attempt = 0; attempt < 4; attempt++) {
       let devices = await this.store.deviceIdsWithSession(userId);
       if (userId === this.account.userId) devices = devices.filter((d) => d !== this.account.deviceId);
@@ -207,7 +226,7 @@ export class Engine {
       const messages = [];
       for (const d of devices) messages.push(await P.encryptFor(this.store, userId, d, plaintext));
       try {
-        await this.api.put(`/v1/messages/${userId}`, { messages, online, push });
+        await this.api.put(`/v1/messages/${userId}`, { messages, online, push, pushTag });
         return;
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
@@ -227,23 +246,95 @@ export class Engine {
     for (const b of r.devices) await P.processBundle(this.store, userId, r.identityKey, b);
   }
 
-  private async sendContent(userId: string, c: Content, online = false, push?: PushHint) {
-    await this.encryptToUser(userId, utf8(JSON.stringify(c)), online, push);
+  private async sendContent(userId: string, c: Content, online = false, push?: PushHint, pushTag?: string) {
+    await this.encryptToUser(userId, utf8(JSON.stringify(c)), online, push, pushTag);
   }
   private async sendToSelf(c: Content, online = false) {
     await this.sendContent(this.account.userId, c, online);
   }
   /** Bir hedefe (kişi veya grup) içerik gönder ve kendi diğer cihazlarıma kopyasını ilet. */
-  private async deliver(dest: Dest, c: Content, opts: { online?: boolean; sync?: boolean; push?: PushHint } = {}) {
-    const recipients = dest.type === 'direct' ? (dest.userId === this.account.userId ? [] : [dest.userId]) : (this.convs.get(convOf(dest))?.members ?? []).filter((m) => m !== this.account.userId);
-    const targets = recipients.filter((r) => !this.blocked.has(r));
+  private async deliver(dest: Dest, c: Content, opts: { online?: boolean; sync?: boolean; push?: PushHint; mentions?: string[] } = {}) {
+    const targets = this.recipientsOf(dest);
     const errors: unknown[] = [];
     // Alıcılar ve kendi diğer cihazlarım paralel şifrelenip gönderilir (en fazla 6 eşzamanlı)
-    const jobs: (() => Promise<void>)[] = targets.map((r) => () => this.sendContent(r, c, opts.online, opts.push).catch((e) => { errors.push(e); }));
+    const jobs: (() => Promise<void>)[] = targets.map((r) => async () => {
+      // Bahsedilen kişi sohbeti sessize almış olsa da uyandırılsın diye etiketsiz gönderilir
+      const tag = opts.push && !opts.mentions?.includes(this.contacts.get(r)?.username ?? '') ? await this.pushTag(dest, r) : undefined;
+      await this.sendContent(r, c, opts.online, opts.push, tag).catch((e) => { errors.push(e); });
+    });
     if (opts.sync !== false && !opts.online) jobs.push(() => this.sendToSelf({ kind: 'sent', dest, content: c }).catch(() => {}));
     let i = 0;
     await Promise.all(Array.from({ length: Math.min(6, jobs.length) }, async () => { while (i < jobs.length) await jobs[i++](); }));
     if (errors.length && errors.length === targets.length && targets.length) throw errors[0];
+  }
+
+  // ---------------- sessiz sohbet etiketleri ----------------
+  /** Sohbetin alıcıya özel etiketi. Sunucu bundan grubu çıkaramaz, farklı üyelerin etiketlerini de eşleyemez. */
+  private async pushTag(dest: Dest, recipient: string) {
+    const key = dest.type === 'group' ? `g:${dest.groupId}` : `d:${this.account.userId}`;
+    return hashTag(key, recipient);
+  }
+  private mutesSent = '';
+  private muteQ: Promise<void> = Promise.resolve();
+  private syncPushMutes() { return (this.muteQ = this.muteQ.catch(() => {}).then(() => this.doSyncMutes())); }
+  private async doSyncMutes() {
+    const mutes = await Promise.all([...this.convs.values()].filter((c) => this.isMuted(c) && !this.isSelf(c)).slice(0, 1000)
+      .map(async (c) => ({ tag: await hashTag(c.type === 'group' ? `g:${c.groupId}` : `d:${c.peer}`, this.account.userId), until: c.mutedUntil })));
+    const sig = JSON.stringify(mutes); if (sig === this.mutesSent) return;
+    await this.api.put('/v1/push/mutes', { mutes }); this.mutesSent = sig;
+  }
+
+  // ---------------- zamanlanmış mesaj ----------------
+  /** Mesaj şimdi kilitlenip gönderilir; anahtarını sunucu vakti gelince bırakır. Bu cihaz o sırada kapalı olabilir. */
+  async scheduleMessage(convId: ConvId, input: { text: string; mentions?: string[]; replyTo?: Message; silent?: boolean }, at: number) {
+    const conv = this.convs.get(convId), text = input.text.trim();
+    if (!conv || conv.left || !text) throw new Error('Mesaj zamanlanamadı');
+    if (at < Date.now() + 30_000) throw new Error('İleri bir zaman seçin');
+    if (conv.request) await this.acceptRequest(convId);
+    const id = randomId(), dest = this.destOf(convId);
+    const content = { ...this.contentOf({ id, convId, author: this.account.userId, ts: at, text, mentions: input.mentions?.length ? input.mentions : undefined, silent: input.silent || undefined, expiresIn: conv.timer || undefined,
+      replyTo: input.replyTo ? { id: input.replyTo.id, author: input.replyTo.author, preview: this.previewOf(input.replyTo).slice(0, 120) } : undefined }, dest) } as Scheduled['content'];
+    const { blob, key } = await seal(JSON.stringify(content), `${this.account.userId}|${id}`);
+    const item: Scheduled = { id, convId, at, content };
+    const targets = this.recipientsOf(dest);
+    await this.deliver(dest, { kind: 'sealed', id, blob }, { sync: false });
+    const tags: Record<string, string> = {};
+    for (const u of targets) if (!content.mentions?.includes(this.contacts.get(u)?.username ?? '')) tags[u] = await this.pushTag(dest, u);
+    await this.addScheduled(item);
+    try { await this.api.put(`/v1/scheduled/${id}`, { recipients: targets, key, deliverAt: at, push: !input.silent, tags }); }
+    catch (e) { await this.dropScheduled(id); void this.deliver(dest, { kind: 'sealed-cancel', id }, { sync: false }).catch(() => {}); throw e; }
+    void this.sendToSelf({ kind: 'sched-sync', items: [item] }).catch(() => {});
+    return item;
+  }
+  async cancelScheduled(id: string) {
+    const it = this.scheduled.get(id); if (!it) return;
+    await this.api.del(`/v1/scheduled/${id}`);
+    await this.dropScheduled(id);
+    void this.sendToSelf({ kind: 'sched-cancel', id }).catch(() => {});
+    if (this.convs.has(it.convId)) void this.deliver(this.destOf(it.convId), { kind: 'sealed-cancel', id }, { sync: false }).catch(() => {});
+    return it;
+  }
+  async sendScheduledNow(id: string) {
+    const it = await this.cancelScheduled(id); if (!it) return;
+    await this.sendMessage(it.convId, { text: it.content.text, mentions: it.content.mentions, replyRef: it.content.replyTo, silent: it.content.silent });
+  }
+  private async addScheduled(it: Scheduled) { this.scheduled.set(it.id, it); await this.vault.put(`sched:${it.id}`, it); this.emit(); }
+  private async dropScheduled(id: string) { this.scheduled.delete(id); await this.vault.delete(`sched:${id}`); this.emit(); }
+  private async releaseScheduled(from: string, { id, key }: { id: string; key: string }) {
+    if (from === this.account.userId) {
+      const it = this.scheduled.get(id); if (!it) return;
+      await this.dropScheduled(id);
+      if (this.convs.has(it.convId)) await this.applyOwnSent(it.content.dest, { ...it.content, ts: Math.max(it.at, this.envTs) });
+      return;
+    }
+    const k = `sealed:${from}:${id}`, blob = await this.vault.get<string>(k); if (!blob) return;
+    await this.vault.delete(k);
+    const c = JSON.parse(await openSealed(blob, key, `${from}|${id}`)) as Content;
+    if (c.kind === 'msg' && c.id === id) await this.handleContent(from, 0, { ...c, ts: Math.max(c.ts, this.envTs) });
+  }
+  private recipientsOf(dest: Dest) {
+    const l = dest.type === 'direct' ? [dest.userId] : this.convs.get(convOf(dest))?.members ?? [];
+    return l.filter((m) => m !== this.account.userId && !this.blocked.has(m));
   }
 
   // ---------------- gelen içerik ----------------
@@ -257,11 +348,12 @@ export class Engine {
         if (c.dest.type === 'group') {
           const g = this.convs.get(convId);
           if (!g || !g.members?.includes(from)) return; // üye olmayandan grup mesajı kabul etme
+          if (g.channel && !g.admins?.includes(from)) return; // kanala yalnızca yöneticiler yazar
         } else await this.ensureDirect(from, true);
         const m: Message = {
           id: c.id, convId, author: from, ts: c.ts, text: c.text?.slice(0, 65536), attachments: c.attachments, replyTo: c.replyTo,
           forwarded: c.forwarded, expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined,
-          poll: cleanPoll(c.poll), mentions: c.mentions?.slice(0, 256), silent: c.silent || undefined,
+          poll: cleanPoll(c.poll), mentions: c.mentions?.slice(0, 256), silent: c.silent || undefined, sticker: cleanSticker(c.sticker),
         };
         const mentioned = c.dest.type === 'group' && !!c.mentions?.includes(this.account.username);
         if (c.viewOnce) {
@@ -271,6 +363,10 @@ export class Engine {
           if (!m.attachments?.length) return;
         }
         if (await this.vault.get(`mid:${m.id}`)) return; // tekrar (replay) koruması
+        if (c.back) { // kanala yeni katıldım: yöneticinin son paylaşımları, bildirimsiz
+          if (!this.convs.get(convId)?.channel) return;
+          m.back = true; await this.saveMessage(m, false); return;
+        }
         await this.saveMessage(m, true);
         this.clearTyping(convId, from);
         const conv = this.convs.get(convId)!;
@@ -327,11 +423,54 @@ export class Engine {
         const members = [...new Set(c.members)].slice(0, 256);
         const left = !members.includes(this.account.userId);
         if (!existing && left) return;
-        const conv: Conversation = existing ?? { id: convId, type: 'group', groupId: c.groupId, unread: 0, lastTs: Date.now(), request: !self && this.settings.messageRequests && !this.isKnown(from) ? true : undefined };
-        Object.assign(conv, { name: c.name.slice(0, 64), members, admins: c.admins.filter((a) => members.includes(a)), left });
+        const joining = !existing && !!(await this.vault.get(`joining:${c.groupId}`)); // davet bağlantısıyla ben istedim
+        if (joining) await this.vault.delete(`joining:${c.groupId}`);
+        const conv: Conversation = existing ?? { id: convId, type: 'group', groupId: c.groupId, unread: 0, lastTs: Date.now(), request: !self && !joining && this.settings.messageRequests && !this.isKnown(from) ? true : undefined, channel: c.channel || undefined };
+        if (existing && !!existing.channel !== !!c.channel) return; // grup sonradan kanala çevrilemez
+        Object.assign(conv, { name: c.name.slice(0, 64), members, admins: c.admins.filter((a) => members.includes(a)), left, count: c.channel ? Math.max(members.length, c.count ?? 0) : undefined });
+        if (left) conv.activeCall = undefined;
         await this.saveConv(conv);
-        for (const m of members) if (m !== this.account.userId) void this.ensureContact(m);
-        await this.systemMessage(convId, groupActionText(c.action, this.nameOf(from)), 'group');
+        if (members.length <= 60) for (const m of members) if (m !== this.account.userId) void this.ensureContact(m);
+        if (!c.channel || self || !existing) await this.systemMessage(convId, groupActionText(c.action, this.nameOf(from), !!c.channel), 'group');
+        return;
+      }
+      case 'group-leave': {
+        const convId = `g:${c.groupId}`, conv = this.convs.get(convId);
+        if (!conv?.members?.includes(from) || self) return;
+        conv.members = conv.members.filter((m) => m !== from); conv.admins = conv.admins?.filter((m) => m !== from);
+        if (conv.channel) conv.count = conv.members.length;
+        await this.saveConv(conv);
+        if (!conv.channel) await this.systemMessage(convId, `${this.nameOf(from)} gruptan ayrıldı`, 'group');
+        return;
+      }
+      case 'join-request': {
+        const conv = this.convs.get(`g:${c.groupId}`);
+        if (self || !conv?.invite || conv.left || !conv.admins?.includes(this.account.userId) || typeof c.secret !== 'string' || c.secret !== conv.invite) return;
+        if (conv.members?.includes(from)) { await this.sendGroupState(conv, [from], 'join'); return; } // yanıtı kaçırmış olabilir
+        if ((conv.members?.length ?? 0) >= 256) return;
+        await this.ensureContact(from);
+        await this.updateGroup(conv.id, { addIds: [from], action: 'join' });
+        return;
+      }
+      case 'sealed': {
+        if (self || typeof c.blob !== 'string' || c.blob.length > 200_000 || !/^[\w-]{8,64}$/.test(c.id)) return;
+        if ((await this.vault.keys(`sealed:${from}:`)).length >= 100) return;
+        await this.vault.put(`sealed:${from}:${c.id}`, c.blob);
+        return;
+      }
+      case 'sealed-cancel': { await this.vault.delete(`sealed:${from}:${c.id}`); return; }
+      case 'sched-sync': {
+        if (!self) return;
+        for (const it of c.items) if (!this.scheduled.has(it.id) && it.at > Date.now() - 86400_000 && !(await this.vault.get(`mid:${it.id}`))) await this.addScheduled(it);
+        for (const x of c.sealed ?? []) await this.vault.put(`sealed:${x.from}:${x.id}`, x.blob);
+        return;
+      }
+      case 'sched-cancel': { if (self) await this.dropScheduled(c.id); return; }
+      case 'stickers-sync': { if (self) await this.updateSettings({ stickers: c.list.filter((x) => cleanSticker({ data: x })).slice(0, 60) }); return; }
+      case 'gcall': {
+        const conv = this.convs.get(`g:${c.groupId}`);
+        if (!conv || conv.channel || conv.left || conv.request || !conv.members?.includes(from)) return;
+        this.onGroupCall?.(from, c, this.envTs);
         return;
       }
       case 'timer': {
@@ -354,7 +493,8 @@ export class Engine {
         if (c.cleared) { await this.clearConv(c.convId, false); return; }
         if (c.request === false && conv.request) { await this.acceptRequest(c.convId, false); return; }
         for (const k of ['pinned', 'archived', 'muted', 'markedUnread', 'locked'] as const) if (c[k] !== undefined) conv[k] = c[k];
-        if (c.muted !== undefined) conv.mutedUntil = c.mutedUntil;
+        if (c.muted !== undefined) { conv.mutedUntil = c.mutedUntil; void this.syncPushMutes().catch(() => {}); }
+        if (c.invite !== undefined) conv.invite = c.invite ?? undefined;
         await this.saveConv(conv);
         for (const id of c.deletedForMe ?? []) await this.deleteLocal(id);
         for (const id of [...(c.starred ?? []), ...(c.unstarred ?? [])]) { const m = await this.getMessage(id); if (m) { m.starred = !!c.starred?.includes(id); await this.updateMessage(m); } }
@@ -362,7 +502,10 @@ export class Engine {
       }
       case 'sync-request': {
         if (!self) return;
-        await this.sendToSelf({ kind: 'sync-state', contacts: [...this.contacts.values()], convs: [...this.convs.values()].map((x) => ({ ...x, draft: undefined })) });
+        await this.sendToSelf({ kind: 'sync-state', contacts: [...this.contacts.values()], convs: [...this.convs.values()].map((x) => ({ ...x, draft: undefined, activeCall: undefined })) });
+        const sealed = (await this.vault.list<string>('sealed:')).map((r) => { const [, f, id] = r.key.split(':'); return { from: f, id, blob: r.value }; });
+        if (this.scheduled.size || sealed.length) await this.sendToSelf({ kind: 'sched-sync', items: [...this.scheduled.values()], sealed: sealed.slice(0, 200) }).catch(() => {});
+        if (this.settings.stickers.length) await this.sendToSelf({ kind: 'stickers-sync', list: this.settings.stickers.slice(0, 5) }).catch(() => {});
         if (this.settings.folders.length) await this.sendToSelf({ kind: 'folders-sync', folders: this.settings.folders });
         void this.sendHistory().catch((e) => console.warn('[nexora] geçmiş aktarılamadı', e?.message));
         return;
@@ -436,7 +579,7 @@ export class Engine {
     if (this.convs.get(convId)?.request) await this.acceptRequest(convId, false);
     if (c.kind === 'msg') {
       if (await this.vault.get(`mid:${c.id}`)) return;
-      await this.saveMessage({ id: c.id, convId, author: this.account.userId, ts: c.ts, text: c.text, attachments: c.viewOnce ? c.attachments?.map((a) => ({ ...a, key: '', digest: '', thumb: undefined })) : c.attachments, viewOnce: c.viewOnce, replyTo: c.replyTo, forwarded: c.forwarded, poll: c.poll, mentions: c.mentions, silent: c.silent, status: dest.type === 'direct' && dest.userId === this.account.userId ? 'read' : 'sent', expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined }, false);
+      await this.saveMessage({ id: c.id, convId, author: this.account.userId, ts: c.ts, text: c.text, attachments: c.viewOnce ? c.attachments?.map((a) => ({ ...a, key: '', digest: '', thumb: undefined })) : c.attachments, viewOnce: c.viewOnce, replyTo: c.replyTo, forwarded: c.forwarded, poll: c.poll, mentions: c.mentions, silent: c.silent, sticker: c.sticker, status: dest.type === 'direct' && dest.userId === this.account.userId ? 'read' : 'sent', expiresIn: c.expiresIn, expiresAt: c.expiresIn ? Date.now() + c.expiresIn * 1000 : undefined }, false);
     } else if (c.kind === 'edit' || c.kind === 'delete' || c.kind === 'react' || c.kind === 'vote') await this.applyMutation(convId, this.account.userId, c);
     else if (c.kind === 'timer' || c.kind === 'pin') await this.handleContent(this.account.userId, this.account.deviceId, c);
     else if (c.kind === 'group') await this.handleContent(this.account.userId, this.account.deviceId, c);
@@ -461,7 +604,7 @@ export class Engine {
     } else {
       if (m.author !== from) return; // yalnızca yazar düzenleyebilir / silebilir
       if (c.kind === 'edit') { if (m.deleted || Date.now() - m.ts > EDIT_WINDOW_MS + 60000) return; m.text = c.text.slice(0, 65536); m.edited = Date.now(); }
-      else { m.deleted = true; m.text = undefined; m.attachments = undefined; m.replyTo = undefined; m.reactions = undefined; m.poll = undefined; m.votes = undefined; }
+      else { m.deleted = true; m.text = undefined; m.attachments = undefined; m.replyTo = undefined; m.reactions = undefined; m.poll = undefined; m.votes = undefined; m.sticker = undefined; }
     }
     await this.updateMessage(m);
     await this.refreshConvPreview(convId);
@@ -488,6 +631,7 @@ export class Engine {
       return m.opened ? `① ${what} · Açıldı` : `① Tek görüntülemelik ${what.toLocaleLowerCase('tr')}`;
     }
     if (m.poll) return `📊 ${m.poll.q}`;
+    if (m.sticker) return '💟 Çıkartma';
     if (m.attachments?.length) {
       const a = m.attachments[0];
       const label = a.kind === 'image' ? '📷 Fotoğraf' : a.kind === 'video' ? '🎥 Video' : a.kind === 'audio' ? '🎤 Sesli mesaj' : `📄 ${a.name}`;
@@ -522,10 +666,10 @@ export class Engine {
   async saveConv(c: Conversation) { this.convs.set(c.id, c); await this.vault.put(`conv:${c.id}`, c); this.emit(); }
 
   private async saveMessage(m: Message, incoming: boolean) {
-    await this.vault.put(msgKey(m), m);
-    await this.vault.put(`mid:${m.id}`, msgKey(m));
+    if (m.expiresAt) this.expiry.set(m.id, m.expiresAt);
+    await this.vault.putMany([[msgKey(m), m], [`mid:${m.id}`, msgKey(m)]]);
     const list = this.messages.get(m.convId);
-    if (list) { list.push(m); list.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)); }
+    if (list) { const last = list[list.length - 1]; list.push(m); if (last && last.ts >= m.ts) list.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)); }
     const conv = this.convs.get(m.convId);
     if (conv) {
       if (m.ts >= conv.lastTs || !conv.lastPreview) { conv.lastTs = m.ts; conv.lastPreview = this.previewOf(m); conv.lastAuthor = m.author; }
@@ -568,6 +712,17 @@ export class Engine {
     return list;
   }
 
+  /** Arama kutusuna dokunulunca hazırlan */
+  warmSearch() { void this.loadAll().catch(() => {}); }
+  /** Tüm sohbetleri tek veritabanı okumasıyla yükle (genel arama, yıldızlılar) */
+  private async loadAll() {
+    if (this.allLoaded) return;
+    const by = new Map<ConvId, Message[]>();
+    for (const { value: m } of await this.vault.list<Message>('msg:')) { const l = by.get(m.convId); if (l) l.push(m); else by.set(m.convId, [m]); }
+    for (const id of this.convs.keys()) if (!this.messages.has(id)) this.messages.set(id, by.get(id) ?? []);
+    this.allLoaded = true;
+  }
+
   activeConv: ConvId | null = null;
   /** Sohbet açıldığında okunmamış mesaj ayırıcısı için: ilk okunmamış mesajın zamanı */
   unreadFrom = new Map<ConvId, number>();
@@ -594,11 +749,13 @@ export class Engine {
     conv.mentioned = undefined;
     if (conv.request) { if (conv.unread) { conv.unread = 0; await this.saveConv(conv); } return; }
     const list = await this.loadMessages(convId);
-    const unreadIncoming = list.filter((m) => m.author !== this.account.userId && m.author !== 'system' && !m.deleted && !(m as any).readSent);
+    const unreadIncoming = list.filter((m) => m.author !== this.account.userId && m.author !== 'system' && !m.deleted && !m.readSent);
     if (conv.unread) { conv.unread = 0; await this.saveConv(conv); void this.sendToSelf({ kind: 'read-sync', convId, upTo: Date.now() }).catch(() => {}); }
     if (!unreadIncoming.length) return;
     const byAuthor = new Map<string, string[]>();
-    for (const m of unreadIncoming) { (m as any).readSent = true; await this.vault.put(msgKey(m), m); byAuthor.set(m.author, [...(byAuthor.get(m.author) ?? []), m.id]); }
+    const puts: [string, unknown][] = [];
+    for (const m of unreadIncoming) { m.readSent = true; puts.push([msgKey(m), m]); byAuthor.set(m.author, [...(byAuthor.get(m.author) ?? []), m.id]); }
+    await this.vault.putMany(puts);
     if (this.settings.readReceipts) for (const [a, ids] of byAuthor) void this.sendContent(a, { kind: 'receipt', status: 'read', ids }).catch(() => {});
   }
 
@@ -633,19 +790,21 @@ export class Engine {
     this.subscribePresence();
   }
 
-  async sendMessage(convId: ConvId, input: { text?: string; attachments?: Attachment[]; replyTo?: Message; replyRef?: ReplyRef; forwarded?: boolean; viewOnce?: boolean; poll?: Poll; mentions?: string[]; silent?: boolean }) {
+  async sendMessage(convId: ConvId, input: { text?: string; attachments?: Attachment[]; replyTo?: Message; replyRef?: ReplyRef; forwarded?: boolean; viewOnce?: boolean; poll?: Poll; mentions?: string[]; silent?: boolean; sticker?: Sticker }) {
     const conv = this.convs.get(convId);
     if (!conv) throw new Error('Sohbet bulunamadı');
     if (conv.left) throw new Error('Bu grubun üyesi değilsiniz');
+    if (!this.canPost(conv)) throw new Error('Bu kanala yalnızca yöneticiler yazabilir');
+    const sticker = cleanSticker(input.sticker);
     const text = input.text?.trim();
     const poll = cleanPoll(input.poll);
-    if (!text && !input.attachments?.length && !poll) return;
+    if (!text && !input.attachments?.length && !poll && !sticker) return;
     if (conv.request) await this.acceptRequest(convId);
     const m: Message = {
       id: randomId(), convId, author: this.account.userId, ts: Date.now(), text, attachments: input.attachments, forwarded: input.forwarded,
       replyTo: input.replyRef ?? (input.replyTo ? { id: input.replyTo.id, author: input.replyTo.author, preview: this.previewOf(input.replyTo).slice(0, 120) } : undefined),
       viewOnce: input.viewOnce && !!input.attachments?.length ? true : undefined,
-      poll, mentions: input.mentions?.length ? input.mentions : undefined, silent: input.silent || undefined,
+      poll, sticker, mentions: input.mentions?.length ? input.mentions : undefined, silent: input.silent || undefined,
       status: 'sending', expiresIn: conv.timer || undefined, expiresAt: conv.timer ? Date.now() + conv.timer * 1000 : undefined,
     };
     await this.saveMessage(m, false);
@@ -655,13 +814,14 @@ export class Engine {
     return m;
   }
 
+  canPost(c: Conversation) { return !c.channel || !!c.admins?.includes(this.account.userId); }
   private contentOf(m: Message, dest: Dest): Content {
-    return { kind: 'msg', id: m.id, ts: m.ts, dest, text: m.text, attachments: m.attachments, replyTo: m.replyTo, forwarded: m.forwarded, expiresIn: m.expiresIn, viewOnce: m.viewOnce || undefined, poll: m.poll, mentions: m.mentions, silent: m.silent };
+    return { kind: 'msg', id: m.id, ts: m.ts, dest, text: m.text, attachments: m.attachments, replyTo: m.replyTo, forwarded: m.forwarded, expiresIn: m.expiresIn, viewOnce: m.viewOnce || undefined, poll: m.poll, mentions: m.mentions, silent: m.silent, sticker: m.sticker };
   }
   private async transmit(m: Message) {
     if (!this.api.csrf) return; // oturum henüz doğrulanmadı: giden kutusunda bekler, bağlanınca gönderilir
     try {
-      await this.deliver(this.destOf(m.convId), this.contentOf(m, this.destOf(m.convId)), { push: m.silent ? undefined : 'msg' });
+      await this.deliver(this.destOf(m.convId), this.contentOf(m, this.destOf(m.convId)), { push: m.silent ? undefined : 'msg', mentions: m.mentions });
       if (m.status === 'sending' || m.status === 'failed') { m.status = this.isSelf(this.convs.get(m.convId)) ? 'read' : 'sent'; m.failReason = undefined; }
       // Tek görüntülemelik: gönderildikten sonra gönderenin elinde de açma anahtarı kalmaz
       if (m.viewOnce) m.attachments = m.attachments?.map((x) => ({ ...x, key: '', digest: '', thumb: undefined }));
@@ -756,7 +916,7 @@ export class Engine {
   }
   async forward(m: Message, toConv: ConvId) {
     if (m.viewOnce) throw new Error('Tek görüntülemelik mesajlar iletilemez');
-    await this.sendMessage(toConv, { text: m.text, attachments: m.attachments, poll: m.poll, forwarded: true });
+    await this.sendMessage(toConv, { text: m.text, attachments: m.attachments, poll: m.poll, sticker: m.sticker, forwarded: true });
   }
   async clearConv(convId: ConvId, sync = true) {
     if (sync) void this.sendToSelf({ kind: 'conv-sync', convId, cleared: true }).catch(() => {});
@@ -795,6 +955,7 @@ export class Engine {
     if (flags.archived || flags.locked) flags.pinned = false;
     Object.assign(conv, flags); if (flags.muted === false) delete conv.mutedUntil; await this.saveConv(conv);
     void this.sendToSelf({ kind: 'conv-sync', convId, ...flags }).catch(() => {});
+    if (flags.muted !== undefined) void this.syncPushMutes().catch(() => {});
   }
   async saveDraft(convId: ConvId, draft: string) {
     if (this.vault.locked) return;
@@ -809,7 +970,7 @@ export class Engine {
     await this.deliver(dest, c);
   }
 
-  async createGroup(name: string, usernames: string[]): Promise<ConvId> {
+  async createGroup(name: string, usernames: string[], channel = false): Promise<ConvId> {
     const members = [this.account.userId];
     for (const u of usernames) {
       const r = await this.api.get(`/v1/users/by-username/${encodeURIComponent(u.trim().toLowerCase().replace(/^@/, ''))}`);
@@ -818,44 +979,85 @@ export class Engine {
       this.contacts.set(r.id, ct); await this.vault.put(`contact:${r.id}`, ct);
     }
     const groupId = randomId();
-    const c: Content = { kind: 'group', groupId, name: name.trim().slice(0, 64), members, admins: [this.account.userId], action: 'create' };
+    const c: GroupContent = { kind: 'group', groupId, name: name.trim().slice(0, 64), members, admins: [this.account.userId], action: 'create', channel: channel || undefined, count: channel ? members.length : undefined };
     await this.handleContent(this.account.userId, this.account.deviceId, c);
-    await this.deliver({ type: 'group', groupId }, c);
+    const conv = this.convs.get(`g:${groupId}`)!;
+    if (channel) await this.setInvite(conv.id, randomId()); // kanal bağlantıyla büyür
+    await this.sendGroupState(conv, members, 'create');
+    void this.sendToSelf({ kind: 'sent', dest: { type: 'group', groupId }, content: c }).catch(() => {});
     return `g:${groupId}`;
   }
-  async updateGroup(convId: ConvId, change: { name?: string; add?: string[]; remove?: string[]; promote?: string; leave?: boolean }) {
+  /** Grup durumunu verilen kişilere gönder. Kanalda abonelere yalnızca yöneticiler ve sayı bildirilir. */
+  private async sendGroupState(conv: Conversation, to: string[], action: string) {
+    const me = this.account.userId, members = conv.members ?? [], admins = conv.admins ?? [];
+    const base = { kind: 'group' as const, groupId: conv.groupId!, name: conv.name ?? 'Grup', admins, action, channel: conv.channel, count: conv.channel ? members.length : undefined };
+    const seeAll = to.filter((u) => u !== me && (!conv.channel || admins.includes(u))), rest = to.filter((u) => u !== me && !seeAll.includes(u));
+    await this.fanOut(seeAll, { ...base, members });
+    if (rest.length) await this.fanOut(rest, (u) => ({ ...base, members: members.includes(u) ? [...admins, u] : admins }));
+  }
+  async updateGroup(convId: ConvId, change: { name?: string; add?: string[]; addIds?: string[]; remove?: string[]; promote?: string; leave?: boolean; action?: string }) {
     const conv = this.convs.get(convId);
     if (!conv || conv.type !== 'group') return;
-    const me = this.account.userId;
-    if (!change.leave && !conv.admins?.includes(me)) throw new Error('Yalnızca grup yöneticileri değişiklik yapabilir');
+    const me = this.account.userId, admin = !!conv.admins?.includes(me);
+    if (!change.leave && !admin) throw new Error('Yalnızca yöneticiler değişiklik yapabilir');
     let members = [...(conv.members ?? [])], admins = [...(conv.admins ?? [])], action = 'update';
-    for (const u of change.add ?? []) {
-      const r = await this.api.get(`/v1/users/by-username/${encodeURIComponent(u.trim().toLowerCase().replace(/^@/, ''))}`);
-      if (!members.includes(r.id)) members.push(r.id);
-      action = 'add';
-    }
+    const added: string[] = [];
+    const addId = (id: string) => { if (!members.includes(id)) { if (members.length >= 256) throw new Error('En fazla 256 üye olabilir'); members.push(id); added.push(id); } };
+    for (const u of change.add ?? []) { addId((await this.api.get(`/v1/users/by-username/${encodeURIComponent(u.trim().toLowerCase().replace(/^@/, ''))}`)).id); action = 'add'; }
+    for (const id of change.addIds ?? []) addId(id);
     if (change.remove?.length) { members = members.filter((m) => !change.remove!.includes(m)); action = 'remove'; }
     if (change.promote) { admins.push(change.promote); action = 'promote'; }
     if (change.leave) {
       members = members.filter((m) => m !== me); admins = admins.filter((a) => a !== me); action = 'leave';
       if (!admins.length && members.length) admins = [members[0]];
     }
+    if (change.action) action = change.action;
     admins = [...new Set(admins)].filter((a) => members.includes(a));
-    const c: Content = { kind: 'group', groupId: conv.groupId!, name: change.name ?? conv.name ?? 'Grup', members, admins, action };
-    const recipientsBefore = conv.members ?? [];
-    // Yeni durumu hem eski hem yeni üyelere gönder (çıkarılan kişi de çıkarıldığını öğrenir)
-    const all = [...new Set([...recipientsBefore, ...members])].filter((m) => m !== me);
+    const before = conv.members ?? [], dest: Dest = { type: 'group', groupId: conv.groupId! };
+    const all = [...new Set([...before, ...members])]; // çıkarılan kişi de çıkarıldığını öğrenir
+    const c: GroupContent = { kind: 'group', groupId: conv.groupId!, name: (change.name ?? conv.name ?? 'Grup').trim().slice(0, 64), members, admins, action, channel: conv.channel, count: conv.channel ? members.length : undefined };
     if (change.leave) {
-      // Ayrılırken yönetici olmasak bile ayrılma bildirimi gönderebilmeliyiz: önce kendi durumumuzu güncelle
-      for (const r of all) await this.sendContent(r, c).catch(() => {});
-      conv.left = true; conv.members = members; conv.admins = admins; await this.saveConv(conv);
-      await this.systemMessage(convId, 'Gruptan ayrıldınız', 'group');
-      await this.sendToSelf({ kind: 'sent', dest: { type: 'group', groupId: conv.groupId! }, content: c }).catch(() => {});
+      if (admin) await this.sendGroupState({ ...conv, members, admins }, all, action);
+      else await this.fanOut(all.filter((u) => u !== me), { kind: 'group-leave', groupId: conv.groupId! });
+      Object.assign(conv, { left: true, members, admins, invite: undefined, activeCall: undefined }); await this.saveConv(conv);
+      await this.systemMessage(convId, conv.channel ? 'Kanaldan ayrıldınız' : 'Gruptan ayrıldınız', 'group');
+      await this.sendToSelf({ kind: 'sent', dest, content: c }).catch(() => {});
       return;
     }
-    await this.handleContent(me, this.account.deviceId, c);
-    for (const r of all) await this.sendContent(r, c).catch(() => {});
-    await this.sendToSelf({ kind: 'sent', dest: { type: 'group', groupId: conv.groupId! }, content: c }).catch(() => {});
+    if (action === 'join' && added[0]) { Object.assign(conv, { members, count: c.count }); await this.saveConv(conv); if (!conv.channel) await this.systemMessage(convId, `${this.nameOf(added[0])} davet bağlantısıyla katıldı`, 'group'); }
+    else await this.handleContent(me, this.account.deviceId, c);
+    // Kanalda abone değişikliği diğer abonelere duyurulmaz (yalnızca yöneticilere ve ilgili kişiye)
+    const quiet = conv.channel && ['add', 'join', 'remove'].includes(action);
+    await this.sendGroupState(conv, quiet ? [...new Set([...admins, ...added, ...(change.remove ?? [])])] : all, action);
+    await this.sendToSelf({ kind: 'sent', dest, content: c }).catch(() => {});
+    if (conv.channel && added.length) await this.sendBacklog(conv, added);
+  }
+  /** Kanala yeni katılanlara kendi son paylaşımlarımı gönder */
+  private async sendBacklog(conv: Conversation, to: string[]) {
+    const list = (await this.loadMessages(conv.id)).filter((m) => m.author === this.account.userId && !m.deleted && !m.system && !m.viewOnce && !m.expiresIn).slice(-30);
+    const dest: Dest = { type: 'group', groupId: conv.groupId! };
+    for (const m of list) await this.fanOut(to, { ...this.contentOf(m, dest), back: true } as Content);
+  }
+
+  // ---------------- davet bağlantısı ----------------
+  // Sır, bağlantının # kısmındadır; tarayıcı bu kısmı sunucuya hiç göndermez.
+  inviteLink(convId: ConvId, origin: string) {
+    const c = this.convs.get(convId);
+    return c?.invite ? `${origin}/#davet=${this.account.username}~${c.groupId}~${c.invite}` : undefined;
+  }
+  async setInvite(convId: ConvId, secret: string | null = randomId()) {
+    const c = this.convs.get(convId); if (!c?.admins?.includes(this.account.userId)) return;
+    c.invite = secret ?? undefined; await this.saveConv(c);
+    void this.sendToSelf({ kind: 'conv-sync', convId, invite: secret }).catch(() => {});
+  }
+  async requestJoin(link: { admin: string; groupId: string; secret: string }): Promise<ConvId | null> {
+    const have = this.convs.get(`g:${link.groupId}`);
+    if (have && !have.left) return have.id;
+    const u = await this.api.get(`/v1/users/by-username/${encodeURIComponent(link.admin)}`);
+    if (have) await this.deleteConv(have.id); // eskiden ayrıldığım grup
+    await this.vault.put(`joining:${link.groupId}`, Date.now());
+    await this.sendContent(u.id, { kind: 'join-request', groupId: link.groupId, secret: link.secret }, false, 'msg');
+    return null;
   }
 
   async setBlocked(userId: string, blocked: boolean) {
@@ -874,6 +1076,7 @@ export class Engine {
     await this.vault.put('settings', this.settings); this.emit();
   }
   async setStayUnlocked(on: boolean) { await this.vault.remember(on); await this.updateSettings({ stayUnlocked: on }); }
+  async setStickers(list: string[]) { await this.updateSettings({ stickers: list.slice(0, 60) }); }
   async setFolders(folders: Folder[]) { await this.updateSettings({ folders }); void this.sendToSelf({ kind: 'folders-sync', folders }).catch(() => {}); }
 
   // ---------------- depolama ----------------
@@ -918,7 +1121,7 @@ export class Engine {
     const list = JSON.parse(fromUtf8(new Uint8Array(await gzip(await decryptMedia(raw, c), false)))) as Message[];
     const have = new Set((await this.vault.keys('mid:')).map((k) => k.slice(4)));
     const fresh = list.filter((m) => m?.id && m.convId && !have.has(m.id) && this.convs.has(m.convId));
-    for (let i = 0; i < fresh.length; i += 500) await this.vault.putMany(fresh.slice(i, i + 500).flatMap((m) => { (m as any).readSent = true; return [[msgKey(m), m], [`mid:${m.id}`, msgKey(m)]] as [string, unknown][]; }));
+    for (let i = 0; i < fresh.length; i += 500) await this.vault.putMany(fresh.slice(i, i + 500).flatMap((m) => { m.readSent = true; if (m.expiresAt) this.expiry.set(m.id, m.expiresAt); return [[msgKey(m), m], [`mid:${m.id}`, msgKey(m)]] as [string, unknown][]; }));
     for (const id of new Set(fresh.map((m) => m.convId))) this.messages.delete(id);
     this.allLoaded = false;
     if (this.activeConv) await this.loadMessages(this.activeConv);
@@ -958,14 +1161,12 @@ export class Engine {
   private async sweepExpired() {
     const now = Date.now();
     for (const st of [...this.statuses.values()]) if (st.expiresAt <= now) await this.removeStatus(st.id);
-    for (const list of this.messages.values()) for (const m of [...list]) if (m.expiresAt && m.expiresAt < now) await this.deleteLocal(m.id);
-    // Yüklenmemiş sohbetler: arada bir tam tarama
-    if (now - this.lastFullSweep > 60_000) {
-      this.lastFullSweep = now;
-      for (const { value } of await this.vault.list<Message>('msg:')) if (value.expiresAt && value.expiresAt < now) await this.deleteLocal(value.id);
-    }
+    // Süreli mesajların dizini açılışta bir kez kurulur; sonrasında tüm mesajları yeniden çözmeye gerek kalmaz
+    if (!this.expiryLoaded) { this.expiryLoaded = true; for (const { value: m } of await this.vault.list<Message>('msg:')) if (m.expiresAt) this.expiry.set(m.id, m.expiresAt); }
+    for (const [id, t] of [...this.expiry]) if (t < now) { this.expiry.delete(id); await this.deleteLocal(id); }
   }
-  private lastFullSweep = 0;
+  private expiry = new Map<string, number>();
+  private expiryLoaded = false;
 
   // ---------------- sohbet listesi ve mesaj araçları ----------------
   async markAllRead() { for (const c of this.convs.values()) if (c.unread || c.markedUnread) { if (c.markedUnread) await this.setConvFlags(c.id, { markedUnread: false }); await this.markRead(c.id); } }
@@ -979,7 +1180,7 @@ export class Engine {
     void this.sendToSelf({ kind: 'conv-sync', convId: m.convId, ...(on ? { starred: [m.id] } : { unstarred: [m.id] }) }).catch(() => {});
   }
   async starredMessages(): Promise<Message[]> {
-    if (!this.allLoaded) { for (const id of this.convs.keys()) await this.loadMessages(id); this.allLoaded = true; }
+    await this.loadAll();
     return [...this.messages.values()].flat().filter((m) => m.starred && !m.deleted && !this.convs.get(m.convId)?.locked).sort((a, b) => b.ts - a.ts);
   }
   /** Mesajı sohbette herkes için sabitle (Telegram/WhatsApp) */
@@ -1008,6 +1209,15 @@ export class Engine {
 
   // ---------------- aramalar ----------------
   async sendSignal(userId: string, c: Content, push?: PushHint) { await this.sendContent(userId, c, false, push); }
+  /** Grup araması sinyali: üyelerin tümüne veya verilen kişilere */
+  async sendGroupSignal(convId: ConvId, c: Content, to?: string[], push?: PushHint) {
+    if (to) return this.fanOut(to, c);
+    await this.deliver(this.destOf(convId), c, { sync: false, push });
+  }
+  async setActiveCall(convId: ConvId, a?: import('./types').ActiveCall) { const c = this.convs.get(convId); if (c && c.activeCall?.callId !== a?.callId) { c.activeCall = a; await this.saveConv(c); } }
+  async groupCallNote(convId: ConvId, text: string, video: boolean, missed = false) {
+    if (this.convs.has(convId)) await this.saveMessage({ id: randomId(), convId, author: 'system', ts: Date.now(), system: { kind: 'call', text, video, missed } }, false);
+  }
   async sendSignalToSelf(c: Content) { await this.sendToSelf(c).catch(() => {}); }
   async logCall(peer: string, info: { video: boolean; outgoing: boolean; missed?: boolean; seconds?: number; note?: string }) {
     const convId = `d:${peer}`;
@@ -1081,9 +1291,9 @@ export class Engine {
     st.seen = true; await this.saveStatus(st);
     if (this.settings.readReceipts) void this.sendContent(st.author, { kind: 'status-view', id }).catch(() => {});
   }
-  private async fanOut(users: string[], c: Content) {
+  private async fanOut(users: string[], c: Content | ((u: string) => Content)) {
     let i = 0;
-    await Promise.all(Array.from({ length: Math.min(6, users.length) }, async () => { while (i < users.length) { const u = users[i++]; await this.sendContent(u, c).catch(() => {}); } }));
+    await Promise.all(Array.from({ length: Math.min(6, users.length) }, async () => { while (i < users.length) { const u = users[i++]; await this.sendContent(u, typeof c === 'function' ? c(u) : c).catch(() => {}); } }));
   }
   /** Durum listesi: yazar başına gruplanmış, en yeniden eskiye */
   statusGroups() {
@@ -1111,7 +1321,7 @@ export class Engine {
   async search(q: string, convId?: ConvId): Promise<Message[]> {
     const needle = q.trim().toLocaleLowerCase('tr');
     if (needle.length < 2) return [];
-    if (!convId && !this.allLoaded) { for (const id of this.convs.keys()) await this.loadMessages(id); this.allLoaded = true; }
+    if (!convId) await this.loadAll();
     const all = convId ? await this.loadMessages(convId) : [...this.messages.entries()].filter(([id]) => { const c = this.convs.get(id); return c && !c.locked && !c.request; }).flatMap(([, l]) => l);
     return all.filter((m) => !m.deleted && !m.system && (m.text?.toLocaleLowerCase('tr').includes(needle) || m.poll?.q.toLocaleLowerCase('tr').includes(needle) || m.attachments?.some((a) => a.name.toLocaleLowerCase('tr').includes(needle))))
       .sort((a, b) => b.ts - a.ts).slice(0, 200);
@@ -1123,12 +1333,24 @@ export class Engine {
     return (await this.vault.dumpAll()).filter(([k]) => !k.startsWith('sig:') && !k.startsWith('out:') && k !== 'acct');
   }
   async importEntries(entries: [string, unknown][]) {
-    for (const [k, v] of entries) if (/^(msg|mid|conv|contact|media):/.test(k) || k === 'settings') await this.vault.put(k, v);
+    const l = entries.filter(([k]) => /^(msg|mid|conv|contact|media):/.test(k) || k === 'settings');
+    for (let i = 0; i < l.length; i += 1000) await this.vault.putMany(l.slice(i, i + 1000));
+    this.expiryLoaded = false; this.allLoaded = false;
     this.messages.clear(); await this.load();
   }
 }
 
 export type ReportReason = 'spam' | 'abuse' | 'sexual' | 'child_safety' | 'impersonation' | 'illegal' | 'other';
+type GroupContent = Extract<Content, { kind: 'group' }>;
+export function cleanSticker(x?: Sticker): Sticker | undefined {
+  if (typeof x?.id === 'string' && /^nx:[a-z]{2,20}$/.test(x.id)) return { id: x.id };
+  if (typeof x?.data === 'string' && x.data.length <= 90_000 && /^data:image\/(webp|png);base64,[A-Za-z0-9+/=]+$/.test(x.data)) return { data: x.data };
+  return undefined;
+}
+async function hashTag(key: string, recipient: string) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(`nexora-push|${key}|${recipient}`)));
+  return btoa(String.fromCharCode(...h.subarray(0, 16))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 export function cleanPoll(p?: Poll): Poll | undefined {
   if (!p || typeof p.q !== 'string' || !Array.isArray(p.options)) return undefined;
   const q = p.q.trim().slice(0, 300), options = p.options.map((o) => String(o).trim().slice(0, 120)).filter(Boolean).slice(0, 12);
@@ -1144,8 +1366,9 @@ export function timerLabel(s: number) {
   const map: Record<number, string> = { 300: '5 dakika', 3600: '1 saat', 86400: '24 saat', 604800: '7 gün', 7776000: '90 gün' };
   return `${map[s] ?? `${s} saniye`} olarak ayarladı`;
 }
-function groupActionText(action: string, who: string) {
-  return ({ create: `${who} grubu oluşturdu`, add: `${who} gruba üye ekledi`, remove: `${who} gruptan üye çıkardı`, promote: `${who} bir üyeyi yönetici yaptı`, leave: `${who} gruptan ayrıldı` } as Record<string, string>)[action] ?? `${who} grup bilgilerini güncelledi`;
+function groupActionText(action: string, who: string, channel = false) {
+  const g = channel ? { to: 'kanala', of: 'kanaldan', it: 'kanalı', by: 'kanal' } : { to: 'gruba', of: 'gruptan', it: 'grubu', by: 'grup' };
+  return ({ create: `${who} ${g.it} oluşturdu`, add: `${who} ${g.to} üye ekledi`, remove: `${who} ${g.of} üye çıkardı`, promote: `${who} bir üyeyi yönetici yaptı`, leave: `${who} ${g.of} ayrıldı`, join: channel ? 'Kanala katıldınız' : 'Gruba yeni bir üye davet bağlantısıyla katıldı' } as Record<string, string>)[action] ?? `${who} ${g.by} bilgilerini güncelledi`;
 }
 const SAFE_MIME = /^(image\/(png|jpeg|gif|webp)|video\/(mp4|webm|quicktime)|audio\/(webm|ogg|mpeg|mp4|wav|aac)|application\/pdf|text\/plain)$/;
 /** Tarayıcıda çalıştırılabilecek türleri (HTML, SVG...) zararsız ikili türe indir */

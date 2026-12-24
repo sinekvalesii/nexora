@@ -7,6 +7,8 @@
 <li><b>Hesap:</b> kullanıcı adı, görünen ad, "hakkında" yazısı ve profil fotoğrafı (bunlar şifreli değildir; kullanıcı adınızı bilen kullanıcılar görebilir), parolanızın Argon2id özeti, varsa iki aşamalı doğrulama anahtarı, koşulları kabul tarihi. Telefon numarası, e-posta veya rehber istemeyiz.</li>
 <li><b>Cihazlar:</b> cihaz adı (ör. "Chrome · Android"), son etkinlik zamanı, açık şifreleme anahtarları, bildirim aboneliği adresi.</li>
 <li><b>İletim bilgisi:</b> şifreli mesajın kimden kime ve ne zaman gönderildiği. Mesaj, cihazınız teslim alınca silinir; teslim alınmayanlar en geç 30 gün içinde silinir.</li>
+<li><b>Zamanlanmış mesajlar:</b> mesajın kendisi değil; kilidini açan anahtar, alıcılar ve teslim zamanı. Teslimde veya iptalde silinir.</li>
+<li><b>Sessize aldığınız sohbetler:</b> yalnızca karma etiketleri; hangi sohbet olduğunu göstermez.</li>
 <li><b>Dosyalar:</b> yalnızca şifreli hâlde, en fazla 30 gün (durum medyası ve cihaz aktarımı en fazla 1 gün).</li>
 <li><b>Güvenlik kayıtları:</b> istek günlüklerinde IP adresi ve istek zamanı bulunur; barındırma sağlayıcısının kısa süreli günlük saklama süresi sonunda silinir.</li>
 <li><b>Engelleme ve bildirimler:</b> engellediğiniz hesaplar; yaptığınız bildirimin nedeni, açıklaması ve yalnızca siz eklerseniz bildirilen mesajın metni.</li></ul>
@@ -15,8 +17,9 @@
 <h2>Hizmet sağlayıcılar</h2><ul>
 <li><b>Render</b> (sunucu, Frankfurt) ve <b>Neon</b> (veritabanı, Frankfurt): yukarıdaki sunucu verilerini bizim adımıza barındırır.</li>
 <li><b>Google, Mozilla, Apple veya Microsoft bildirim servisi:</b> bildirimleri açarsanız yalnızca "yeni mesaj" ya da "gelen arama" uyarısı iletir; gönderen ve içerik verilmez.</li>
-<li><b>Cloudflare ve Google STUN sunucuları:</b> aramalarda bağlantı kurmak için IP adresinizi görür. Aramalar çoğunlukla doğrudan kurulur; bu nedenle IP adresiniz görüştüğünüz kişiye de görünebilir. Tanımadıklarınız sizi arayamaz.</li></ul>
-<h2>Haklarınız</h2><p>Verilerinize uygulama içinden erişebilir, onları düzeltebilir, dışa aktarabilir ve <a href="/hesap-silme">hesabınızı silebilirsiniz</a>. KVKK ve GDPR kapsamındaki talepleriniz için: <a href="https://github.com/sinekvalesii/nexora/issues">github.com/sinekvalesii/nexora/issues</a>. Bu sayfa herkese açıktır; oraya kişisel bilgi yazmayın.</p>
+<li><b>Cloudflare ve Google STUN sunucuları:</b> aramalarda bağlantı kurmak için IP adresinizi görür. Aramalar çoğunlukla doğrudan kurulur; bu nedenle IP adresiniz görüştüğünüz kişiye de görünebilir. Tanımadıklarınız sizi arayamaz.</li>
+<li><b>Arama aktarıcısı (Metered veya Cloudflare):</b> doğrudan bağlantı kurulamayan aramalarda şifreli ses ve görüntü paketlerini aktarır; IP adresinizi görür, içeriği göremez.</li></ul>
+<h2>Haklarınız</h2><p>Verilerinize uygulama içinden erişebilir, onları düzeltebilir, dışa aktarabilir ve <a href="/hesap-silme">hesabınızı silebilirsiniz</a>. KVKK ve GDPR kapsamındaki talepleriniz için: <!--c--><a href="https://github.com/sinekvalesii/nexora/issues">github.com/sinekvalesii/nexora/issues</a> (bu sayfa herkese açıktır; oraya kişisel bilgi yazmayın)<!--/c-->.</p>
 <h2>Çocuklar</h2><p>Nexora 16 yaşından küçüklere yönelik değildir.</p>
 <h2>Değişiklikler</h2><p>Önemli değişiklikler bu sayfada ve uygulamada duyurulur.</p>
 <nav><a href="/kosullar">Kullanım Koşulları</a><a href="/gizlilik">Gizlilik Politikası</a><a href="/cocuk-guvenligi">Çocuk Güvenliği</a><a href="/hesap-silme">Hesap Silme</a></nav>

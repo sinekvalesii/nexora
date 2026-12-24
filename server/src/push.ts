@@ -45,7 +45,8 @@ const MSG_THROTTLE_MS = 4000;
 export function createPusher(db: Db, send: PushSender, connected: (u: string, d: number) => boolean) {
   const last = new Map<string, number>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
-  async function fire(u: string, d: number, kind: PushKind) {
+  async function fire(u: string, d: number, kind: PushKind, tag?: string) {
+    if (tag && (await db.query('SELECT 1 FROM push_mutes WHERE user_id=$1 AND device_id=$2 AND tag=$3 AND (until IS NULL OR until > now())', [u, d, tag])).rowCount) return; // sessize alınmış sohbet
     const k = `${u}:${d}`;
     if (kind === 'msg') {
       if (Date.now() - (last.get(k) ?? 0) < MSG_THROTTLE_MS) return;
@@ -57,11 +58,11 @@ export function createPusher(db: Db, send: PushSender, connected: (u: string, d:
     if (status === 404 || status === 410) await db.query('DELETE FROM push_subs WHERE user_id=$1 AND device_id=$2 AND endpoint=$3', [u, d, rows[0].endpoint]);
   }
   return {
-    queued(u: string, d: number, envelopeId: number, kind: PushKind) {
-      if (!connected(u, d)) { void fire(u, d, kind).catch(() => {}); return; }
+    queued(u: string, d: number, envelopeId: number, kind: PushKind, tag?: string) {
+      if (!connected(u, d)) { void fire(u, d, kind, tag).catch(() => {}); return; }
       const t = setTimeout(() => {
         timers.delete(t);
-        void db.query('SELECT 1 FROM envelopes WHERE id=$1', [envelopeId]).then((r) => (r.rowCount ? fire(u, d, kind) : undefined)).catch(() => {});
+        void db.query('SELECT 1 FROM envelopes WHERE id=$1', [envelopeId]).then((r) => (r.rowCount ? fire(u, d, kind, tag) : undefined)).catch(() => {});
       }, kind === 'call' ? 1500 : 4000);
       timers.add(t);
     },

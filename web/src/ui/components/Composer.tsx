@@ -7,6 +7,8 @@ import { toast, toastError } from '../toast';
 import { authorColor } from './Bubble';
 import { PollComposer } from './Poll';
 import { Avatar } from './Avatar';
+import { StickerPicker } from './Stickers';
+import { ScheduleDialog, ScheduledBar, whenLabel } from './Schedule';
 
 const EMOJI: [string, string][] = [
   ['Sık kullanılan', '😂 ❤️ 👍 🙏 😍 😭 😊 🔥 🥰 😅 👏 🎉 😘 🤣 😁 🙈'],
@@ -39,6 +41,8 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   const conv = e.convs.get(convId)!;
   const [text, setText] = useState(editing?.text ?? conv.draft ?? '');
   const [emoji, setEmoji] = useState(false);
+  const [tab, setTab] = useState<'emoji' | 'sticker'>('emoji');
+  const [sched, setSched] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
   const [busy, setBusy] = useState<string>('');
   const [rec, setRec] = useState<Rec | null>(null);
@@ -59,8 +63,9 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   useEffect(() => { if (!rec) return; const t = setInterval(() => tick((x) => x + 1), 250); return () => clearInterval(t); }, [rec]);
 
   const blocked = conv.peer ? e.blocked.has(conv.peer) : false;
-  if (conv.left) return <div className="safe-bottom bg-panel px-4 py-4 text-center text-[14px] text-muted">Bu gruba artık mesaj gönderemezsiniz çünkü grubun üyesi değilsiniz.</div>;
-  if (blocked) return <div className="safe-bottom bg-panel px-4 py-4 text-center text-[14px] text-muted">Engellediğiniz kişiye mesaj gönderemezsiniz. <button className="text-accent" onClick={() => void e.setBlocked(conv.peer!, false)}>Engeli kaldır</button></div>;
+  if (conv.left) return <div className="safe-bottom bg-panel text-center text-[14px] text-muted"><p className="px-4 py-4">Bu gruba artık mesaj gönderemezsiniz çünkü grubun üyesi değilsiniz.</p></div>;
+  if (!e.canPost(conv)) return <div className="safe-bottom bg-panel text-center text-[14px] text-muted"><p className="px-4 py-4">Bu kanala yalnızca yöneticiler yazabilir.</p></div>;
+  if (blocked) return <div className="safe-bottom bg-panel text-center text-[14px] text-muted"><p className="px-4 py-4">Engellediğiniz kişiye mesaj gönderemezsiniz. <button className="text-accent" onClick={() => void e.setBlocked(conv.peer!, false)}>Engeli kaldır</button></p></div>;
 
   // @bahsetme önerileri (yalnızca gruplarda)
   const members = conv.type === 'group' ? (conv.members ?? []).filter((u) => u !== e.account.userId).map((u) => e.contacts.get(u)).filter((c) => !!c?.username) : [];
@@ -68,10 +73,15 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   const sugg = at ? members.filter((c) => c!.username.startsWith(at[1].toLowerCase()) || c!.displayName.toLocaleLowerCase('tr').startsWith(at[1].toLocaleLowerCase('tr'))).slice(0, 5) : [];
   const mention = (u: string) => { setText((t) => t.replace(/@[\w.çğıöşü]*$/i, `@${u} `)); ta.current?.focus({ preventScroll: true }); };
 
+  const findMentions = (t: string) => members.map((c) => c!.username).filter((u) => new RegExp(`(^|[^\\w.])@${u.replace(/\./g, '\\.')}(?![\\w])`, 'i').test(t));
+  const schedule = async (at: number) => {
+    setSched(false); const t = text.trim(); if (!t) return;
+    try { setText(''); await e.scheduleMessage(convId, { text: t, mentions: findMentions(t), replyTo: reply }, at); onDone(); toast(`${whenLabel(at)} için zamanlandı`); } catch (x) { setText(t); toastError(x); }
+  };
   const send = async (silent = false) => {
     setSendMenu(false);
     const t = text.trim(); if (!t) return;
-    const mentions = members.map((c) => c!.username).filter((u) => new RegExp(`(^|[^\\w.])@${u.replace(/\./g, '\\.')}(?![\\w])`, 'i').test(t));
+    const mentions = findMentions(t);
     try {
       setText('');
       if (editing) await e.editMessage(editing, t);
@@ -175,7 +185,10 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
         </div>
       )}
       {busy && <div className="px-5 pt-2 text-[12.5px] text-accent" role="status">{busy}</div>}
-      {emoji && (
+      {!editing && <ScheduledBar convId={convId} />}
+      {emoji && <div className="flex gap-1 border-b border-line px-3 pt-1.5 text-[13.5px]" role="tablist">{([['emoji', 'Emoji'], ['sticker', 'Çıkartma']] as const).map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={`border-b-2 px-3 pb-2 pt-1 ${tab === k ? 'border-accent text-ink' : 'border-transparent text-muted'}`} onClick={() => setTab(k)}>{l}</button>)}</div>}
+      {emoji && tab === 'sticker' && !editing && <div className="anim-fade max-h-72 overflow-y-auto border-b border-line"><StickerPicker onPick={(st) => { setEmoji(false); void e.sendMessage(convId, { sticker: st, replyTo: reply }).catch(toastError); onDone(); }} /></div>}
+      {emoji && (tab === 'emoji' || editing) && (
         <div className="anim-fade max-h-64 overflow-y-auto border-b border-line px-2 pb-2">
           {EMOJI.map(([cat, list]) => (
             <div key={cat}>
@@ -193,8 +206,9 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
       {poll && <PollComposer convId={convId} onClose={() => setPoll(false)} />}
       {sendMenu && (<>
         <div className="fixed inset-0 z-20" onClick={() => setSendMenu(false)} />
-        <div className="anim-pop absolute bottom-[calc(100%+6px)] right-2 z-30 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu"><button role="menuitem" className="row-btn py-2.5 text-[15px]" onClick={() => void send(true)}>Sessiz gönder</button></div>
+        <div className="anim-pop absolute bottom-[calc(100%+6px)] right-2 z-30 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu"><button role="menuitem" className="row-btn py-2.5 text-[15px]" onClick={() => void send(true)}>Sessiz gönder</button>{!e.isSelf(conv) && <button role="menuitem" className="row-btn py-2.5 text-[15px]" onClick={() => { setSendMenu(false); setSched(true); }}>Mesajı zamanla</button>}</div>
       </>)}
+      {sched && <ScheduleDialog onPick={(at) => void schedule(at)} onClose={() => setSched(false)} />}
       {attachMenu && (<>
         <div className="fixed inset-0 z-20" onClick={() => setAttachMenu(false)} />
         <div className="anim-pop absolute bottom-[calc(100%+6px)] left-2 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" style={{ transformOrigin: 'bottom left' }}>

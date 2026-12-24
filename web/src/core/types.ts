@@ -13,6 +13,13 @@ export interface ReplyRef { id: string; author: string; preview: string }
 
 export interface Poll { q: string; options: string[]; multi?: boolean }
 
+/** Çıkartma: yerleşik paket ('nx:<ad>') veya mesajın içinde şifreli taşınan küçük WebP */
+export interface Sticker { id?: string; data?: string }
+/** Zamanlanmış mesaj (yalnızca kendi cihazlarımda) */
+export interface Scheduled { id: string; convId: ConvId; at: number; content: Extract<Content, { kind: 'msg' }> }
+/** Süren grup araması bilgisi (katılma şeridi için) */
+export interface ActiveCall { callId: string; by: string; video: boolean; ts: number }
+
 export type MsgStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface Message {
@@ -24,9 +31,11 @@ export interface Message {
   system?: { kind: 'identity-changed' | 'timer' | 'group' | 'info' | 'call'; text: string; missed?: boolean; video?: boolean };
   receipts?: Record<string, 'delivered' | 'read'>; // grup: üye -> durum
   reactions?: Record<string, string>;              // kullanıcı -> emoji
+  sticker?: Sticker;
   poll?: Poll; votes?: Record<string, number[]>;   // anket: kullanıcı -> seçenek sıraları
   mentions?: string[];                             // bahsedilen kullanıcı adları (grup)
   silent?: boolean;                                // sessiz gönderildi
+  readSent?: boolean; back?: boolean;
   starred?: boolean;                               // yıldızlı (yalnızca benim cihazlarımda)
   receiptAt?: Record<string, { delivered?: number; read?: number }>; // ileti bilgisi: kişi -> zamanlar
 }
@@ -42,6 +51,10 @@ export interface Conversation {
   unread: number; lastTs: number; lastPreview?: string; lastAuthor?: string;
   timer?: number;                                 // kaybolan mesaj süresi (saniye)
   draft?: string; identityAlert?: boolean;
+  channel?: boolean;                              // kanal: yalnızca yöneticiler yazar, aboneler birbirini görmez
+  count?: number;                                 // kanalda toplam abone (abonelere yalnızca sayı bildirilir)
+  invite?: string;                                // davet bağlantısının sırrı (yalnızca yöneticinin cihazlarında)
+  activeCall?: ActiveCall;
   request?: boolean;                              // tanımadığım birinden: kabul edilene kadar mesaj isteği
   locked?: boolean;                               // kilitli sohbet: parola ile açılır, bildirimde adı görünmez
   mentioned?: boolean;                            // okunmamış mesajlarda benden bahsedildi
@@ -76,18 +89,27 @@ export interface Settings {
   hideStatus: boolean;
   textSize: number; wallpaper: Wallpaper;
   folders: Folder[];
+  stickers: string[];                  // kendi çıkartmalarım (WebP data URL)
   pushPromptDismissed?: boolean;
 }
 export const DEFAULT_SETTINGS: Settings = {
   readReceipts: true, typingIndicators: true, notifications: true, notificationPreview: false, sound: true,
   autoLockMinutes: 15, privacyShield: false, enterToSend: true, defaultTimer: 0, statusPrivacy: { mode: 'contacts', list: [] },
-  messageRequests: true, stayUnlocked: false, hideStatus: false, textSize: 15, wallpaper: 'pattern', folders: [],
+  messageRequests: true, stayUnlocked: false, hideStatus: false, textSize: 15, wallpaper: 'pattern', folders: [], stickers: [],
 };
 
 // ---- Şifreli içerik (yalnızca uçtan uca şifreli kanalda taşınır) ----
 export type Dest = { type: 'direct'; userId: string } | { type: 'group'; groupId: string };
 export type Content =
-  | { kind: 'msg'; id: string; ts: number; dest: Dest; text?: string; attachments?: Attachment[]; replyTo?: ReplyRef; forwarded?: boolean; expiresIn?: number; viewOnce?: boolean; poll?: Poll; mentions?: string[]; silent?: boolean }
+  | { kind: 'msg'; id: string; ts: number; dest: Dest; text?: string; attachments?: Attachment[]; replyTo?: ReplyRef; forwarded?: boolean; expiresIn?: number; viewOnce?: boolean; poll?: Poll; mentions?: string[]; silent?: boolean; sticker?: Sticker; back?: boolean }
+  | { kind: 'sealed'; id: string; blob: string }                       // zaman kilitli mesaj: anahtarı sunucu vakti gelince bırakır
+  | { kind: 'sealed-cancel'; id: string }
+  | { kind: 'sched-sync'; items: Scheduled[]; sealed?: { from: string; id: string; blob: string }[] }
+  | { kind: 'sched-cancel'; id: string }
+  | { kind: 'stickers-sync'; list: string[] }
+  | { kind: 'group-leave'; groupId: string }
+  | { kind: 'join-request'; groupId: string; secret: string }
+  | { kind: 'gcall'; t: 'ring' | 'join' | 'offer' | 'answer' | 'leave' | 'end' | 'full' | 'elsewhere'; callId: string; groupId: string; video?: boolean; sdp?: string }
   | { kind: 'vote'; id: string; dest: Dest; choices: number[] }
   | { kind: 'folders-sync'; folders: Folder[] }
   | { kind: 'history'; mediaId: string; key: string; digest: string; part: number; parts: number }   // yeni bağlanan cihaza geçmiş aktarımı
@@ -100,11 +122,11 @@ export type Content =
   | { kind: 'react'; id: string; dest: Dest; emoji: string }
   | { kind: 'receipt'; status: 'delivered' | 'read'; ids: string[] }
   | { kind: 'typing'; dest: Dest; on: boolean }
-  | { kind: 'group'; groupId: string; name: string; members: string[]; admins: string[]; action: string }
+  | { kind: 'group'; groupId: string; name: string; members: string[]; admins: string[]; action: string; channel?: boolean; count?: number }
   | { kind: 'timer'; dest: Dest; seconds: number }
   | { kind: 'sent'; dest: Dest; content: Content }                    // kendi diğer cihazlarıma kopya
   | { kind: 'read-sync'; convId: ConvId; upTo: number }
-  | { kind: 'conv-sync'; convId: ConvId; pinned?: boolean; archived?: boolean; muted?: boolean; mutedUntil?: number; markedUnread?: boolean; deletedForMe?: string[]; starred?: string[]; unstarred?: string[]; cleared?: boolean; deleted?: boolean; request?: boolean; locked?: boolean }
+  | { kind: 'conv-sync'; convId: ConvId; pinned?: boolean; archived?: boolean; muted?: boolean; mutedUntil?: number; markedUnread?: boolean; deletedForMe?: string[]; starred?: string[]; unstarred?: string[]; cleared?: boolean; deleted?: boolean; request?: boolean; locked?: boolean; invite?: string | null }
   | { kind: 'pin'; dest: Dest; id: string; on: boolean }
   | { kind: 'sync-request' }
   | { kind: 'sync-state'; contacts: Contact[]; convs: Conversation[] }

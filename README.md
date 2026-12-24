@@ -32,6 +32,15 @@
 - Uygulama kapalıyken bildirim (Web Push): bildirim servisine içerik ve gönderen verilmez
 - Yeni bağlanan cihaza şifreli mesaj geçmişi aktarımı; isteğe bağlı "bu cihazda açık kal"; çevrimdışıyken sohbetleri okuma
 
+**Grup araması, kanal, zamanlama, çıkartma**
+- Sesli/görüntülü grup araması: en fazla 6 kişi, kişiler birbirine doğrudan bağlanır; süren aramaya sonradan katılma
+- Kanal: yalnızca yöneticiler yazar, aboneler birbirini görmez; en fazla 256 abone
+- Grup ve kanal davet bağlantısı + QR; sır adresin `#` kısmındadır, sunucuya gitmez. Katılımı yöneticinin cihazı onaylar
+- Zamanlanmış mesaj: telefon kapalıyken de gider; vakti gelene kadar alıcı da sunucu da okuyamaz
+- Çıkartmalar: yerleşik özgün paket + kendi fotoğrafınızdan çıkartma; GIF dosyaları hareketli gönderilir
+- Sessize alınan sohbet uygulama kapalıyken de bildirim vermez
+- Arama sırasında ağ değişirse (Wi-Fi ↔ mobil) yeniden bağlanma
+
 **Android uygulaması**
 - `android/`: sitenin kendisini tam ekran açan Trusted Web Activity. Siteye gelen her yenilik uygulamaya mağaza güncellemesi olmadan ulaşır. Ayrıntı: [android/README.md](android/README.md)
 
@@ -126,6 +135,10 @@ Sunucu açılışta şemayı otomatik oluşturur/günceller.
 | `MEDIA_QUOTA_MB` | hayır | Kullanıcı başına şifreli medya kotası, varsayılan 100 |
 | `MEDIA_TTL_DAYS` | hayır | Medyanın sunucuda tutulma süresi, varsayılan 30 |
 | `ICE_SERVERS` | hayır | Aramalar için STUN/TURN listesi (JSON), ör. `[{"urls":"turn:ornek.com:3478","username":"u","credential":"p"}]`. Varsayılan: ücretsiz Cloudflare ve Google STUN |
+| `METERED_TURN_URL` | hayır | Metered Open Relay kimlik bilgisi adresi (gizli tutun). Mobil ağlarda aramaların bağlanması için |
+| `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_TOKEN` | hayır | Metered yerine Cloudflare TURN |
+| `ADMIN_USERNAMES` | hayır | Şikâyetleri uygulama içinden (Ayarlar → Yönetim) inceleyebilecek kullanıcı adları, virgülle. Önce hesabı açın, sonra ekleyin |
+| `CONTACT_EMAIL` | hayır | Yasal sayfalarda GitHub yerine gösterilecek e-posta |
 | `ANDROID_CERT_SHA256` | hayır | Google Play'in uygulama imzalama anahtarının SHA-256 parmak izi (virgülle birden çok). Play'den kurulan uygulamanın tam ekran açılması için gerekir |
 | `LOG_LEVEL` | hayır | `info`, `warn`… (gövdeler hiçbir seviyede loglanmaz) |
 
@@ -154,7 +167,7 @@ Render'ın kendi ücretsiz Postgres'i 30 gün sonra silindiği için veritabanı
 
 **Ücretsiz katmanın gerçekleri:** Uygulama 15 dk kullanılmazsa uyur; ilk açılış yaklaşık bir dakika sürebilir. Neon'da 100 CU-saat, en küçük işlem boyutunda (0,25 CU) yaklaşık 400 aktif saat eder; sürekli kullanımda ay sonunda sınır dolabilir. Medya kotası bu yüzden `render.yaml` içinde 50 MB'tır.
 
-**Aramalar ve ağ engelleri:** Ücretsiz STUN sunucuları çoğu ev ve iş ağında doğrudan bağlantı kurar. Bazı mobil operatörler (CGNAT) ve kurumsal güvenlik duvarları doğrudan bağlantıyı engeller; bu durumda arama "Bağlantı kurulamadı" ile biter. Kesin çözüm bir TURN aktarma sunucusudur: kendi bilgisayarınızda ücretsiz `coturn` çalıştırıp `ICE_SERVERS` ile tanımlayabilirsiniz. Render ücretsiz katmanı UDP desteklemediği için TURN orada çalıştırılamaz.
+**Aramalar ve ağ engelleri:** Ücretsiz STUN sunucuları çoğu ev ve iş ağında doğrudan bağlantı kurar. Bazı mobil operatörler (CGNAT) ve kurumsal güvenlik duvarları bunu engeller; o zaman bir TURN aktarıcısı gerekir. Kart istemeyen ücretsiz yol: [Metered Open Relay](https://www.metered.ca/tools/openrelay/) hesabı açıp verdiği `https://<ad>.metered.live/api/v1/turn/credentials?apiKey=<anahtar>` adresini Render'da `METERED_TURN_URL` olarak ekleyin. Aktarıcı yalnızca şifreli paket görür.
 
 **Alternatif — kendi sunucunuz:** Elinizdeki bir bilgisayar veya Raspberry Pi üzerinde:
 
@@ -168,7 +181,7 @@ HTTPS için önüne ücretsiz **Caddy** (otomatik Let's Encrypt) veya **Cloudfla
 
 ## Bildirimleri inceleme ve hesap askıya alma
 
-Kullanıcı bildirimleri `reports` tablosunda birikir. Neon panelindeki **SQL Editor**'de:
+En kolayı: `ADMIN_USERNAMES` değişkenine kendi kullanıcı adınızı ekleyin; Ayarlar'da **Yönetim** bölümü açılır. Alternatif olarak bildirimler `reports` tablosundadır. Neon panelindeki **SQL Editor**'de:
 
 ```sql
 -- Son bildirimler (çocuk güvenliği önce)
@@ -188,10 +201,11 @@ DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = 'kul
 npm test
 ```
 
-- **Sunucu (21 test):** push uç noktası kısıtı (SSRF), kapalı/donmuş cihaza bildirim, koşul onayı, bildirme ve askıya alma, assetlinks, kayıt/giriş, çerez bayrakları, kaba kuvvet kilidi, CSRF/Origin, yetkilendirme, SQL enjeksiyonu, CSP/XSS başlıkları ve SVG reddi, ön anahtar tüketimi, cihaz uyuşmazlığı (409/410), WebSocket kimlik doğrulama ve başkasının zarfını silememe, engelleme, TOTP, QR eşleştirme ve cihaz kaldırma, medya erişimi, **loglara şifreli içerik/parola/belirteç sızmaması**, parola değişikliği.
-- **İstemci (25 test):** mesaj istekleri, anket, bahsetme, kilitli sohbet, geçmiş aktarımı, biçimlendirme, gerçek sunucu + gerçek Signal Protocol istemcileriyle: **sunucunun hiçbir tablosunda düz metin bulunmaması**, X3DH ön anahtar mesajı, iletildi/okundu, yanıt/düzenleme/silme/tepki, sahte düzenlemenin reddi, şifreli medya ve değiştirilmiş blobun reddi, çoklu cihaz eşleştirme ve senkronizasyon, grup yetkileri, kaybolan mesajlar, kimlik değişikliği uyarısı ve doğrulanmış kişide gönderim engeli, şifreli yedek, şifreli kasa; güvenlik numarasının referans libsignal uygulamasıyla birebir aynı olması.
+- **Sunucu (26 test):** zamanlanmış anahtar, sessiz sohbet etiketi, yönetim yetkisi, TURN, push uç noktası kısıtı (SSRF), kapalı/donmuş cihaza bildirim, koşul onayı, bildirme ve askıya alma, assetlinks, kayıt/giriş, çerez bayrakları, kaba kuvvet kilidi, CSRF/Origin, yetkilendirme, SQL enjeksiyonu, CSP/XSS başlıkları ve SVG reddi, ön anahtar tüketimi, cihaz uyuşmazlığı (409/410), WebSocket kimlik doğrulama ve başkasının zarfını silememe, engelleme, TOTP, QR eşleştirme ve cihaz kaldırma, medya erişimi, **loglara şifreli içerik/parola/belirteç sızmaması**, parola değişikliği.
+- **İstemci (28 test):** zamanlı mesaj, kanal ve davet bağlantısı, çıkartma, mesaj istekleri, anket, bahsetme, kilitli sohbet, geçmiş aktarımı, biçimlendirme, gerçek sunucu + gerçek Signal Protocol istemcileriyle: **sunucunun hiçbir tablosunda düz metin bulunmaması**, X3DH ön anahtar mesajı, iletildi/okundu, yanıt/düzenleme/silme/tepki, sahte düzenlemenin reddi, şifreli medya ve değiştirilmiş blobun reddi, çoklu cihaz eşleştirme ve senkronizasyon, grup yetkileri, kaybolan mesajlar, kimlik değişikliği uyarısı ve doğrulanmış kişide gönderim engeli, şifreli yedek, şifreli kasa; güvenlik numarasının referans libsignal uygulamasıyla birebir aynı olması.
 - **Tarayıcı duman testi:** `tools/ui-smoke.mjs` iki tarayıcıda kayıt, mesaj, dosya, fotoğraf, tepki, güvenlik numarası, kilit/açma, grup ve QR koduyla cihaz eşleştirmeyi uçtan uca dener.
 
+- **Grup araması:** `tools/ui-group.mjs` üç kişiyle gerçek WebRTC grup araması, zamanlama, çıkartma, kanal ve yönetim panelini dener.
 - **Mobil görünüm:** `tools/ui-mobile.mjs` yeni özellikleri, geri tuşunu ve service worker bildirimlerini telefon boyutunda dener.
 
 CI (`.github/workflows/ci.yml`) her push'ta tip denetimi, iki pub/sub modunda sunucu testleri, istemci testleri, derleme ve `npm audit` çalıştırır.

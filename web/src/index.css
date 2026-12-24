@@ -39,8 +39,9 @@ button { cursor: pointer; -webkit-touch-callout: none; }
 @utility label { @apply mb-1.5 block text-[13px] font-medium text-accent; }
 @utility card { @apply rounded-xl bg-panel; }
 @utility row-btn { @apply focus-ring flex w-full items-center gap-4 px-5 py-3 text-left transition-colors duration-100 hover:bg-white/4 active:bg-white/6; }
-@utility safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
-@utility safe-top { padding-top: env(safe-area-inset-top); }
+/* Kenarlık olarak eklenir ki öğenin kendi iç boşluğunu ezmesin; arka plan kenarlığın altına da uzanır */
+@utility safe-bottom { border-bottom: env(safe-area-inset-bottom, 0px) solid transparent !important; background-origin: border-box; }
+@utility safe-top { border-top: env(safe-area-inset-top, 0px) solid transparent !important; background-origin: border-box; }
 @utility chat-bg {
   background-color: #0B1120;
   background-image: url('/pattern.svg');

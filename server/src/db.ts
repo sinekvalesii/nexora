@@ -28,6 +28,22 @@ const MIGRATIONS: string[] = [
    ALTER TABLE reports ADD COLUMN IF NOT EXISTS note TEXT;
    ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
    ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;`,
+  `CREATE TABLE IF NOT EXISTS scheduled (
+     id TEXT PRIMARY KEY, sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     recipients UUID[] NOT NULL, key TEXT NOT NULL, push BOOLEAN NOT NULL DEFAULT TRUE, tags JSONB,
+     deliver_at TIMESTAMPTZ NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled(deliver_at);
+   CREATE INDEX IF NOT EXISTS scheduled_sender ON scheduled(sender_id);
+   CREATE TABLE IF NOT EXISTS push_mutes (
+     user_id UUID NOT NULL, device_id INT NOT NULL, tag TEXT NOT NULL, until TIMESTAMPTZ,
+     PRIMARY KEY (user_id, device_id, tag),
+     FOREIGN KEY (user_id, device_id) REFERENCES devices(user_id, device_id) ON DELETE CASCADE
+   );
+   ALTER TABLE reports ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
+   ALTER TABLE reports ADD COLUMN IF NOT EXISTS resolution TEXT;
+   CREATE INDEX IF NOT EXISTS media_owner ON media(owner_id);
+   CREATE INDEX IF NOT EXISTS media_expiry ON media(expires_at);`,
 ];
 
 export async function migrate(db: Db): Promise<void> {
