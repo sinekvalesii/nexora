@@ -22,6 +22,7 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           $BT/aapt2 dump badging android/app/build/outputs/apk/release/app-release-unsigned.apk | tee badging.txt
           $BT/zipalign -c -P 16 4 android/app/build/outputs/apk/release/app-release-unsigned.apk && echo "zipalign tamam"
+          cp $BT/lib/apksigner.jar .   # yerelde imzalamak için
       - uses: actions/upload-artifact@v4
         with:
           name: nexora-android-unsigned
@@ -29,3 +30,4 @@ jobs:
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab
             badging.txt
+            apksigner.jar
