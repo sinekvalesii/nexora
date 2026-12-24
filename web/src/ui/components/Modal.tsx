@@ -1,14 +1,17 @@
 import { ReactNode, useEffect, useRef } from 'react';
 import { IcClose } from './icons';
+import { useBack } from '../back';
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  useBack(true, onClose);
+  const close = useRef(onClose); close.current = onClose;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current(); };
     window.addEventListener('keydown', k);
-    ref.current?.querySelector<HTMLElement>('input,button,textarea,select')?.focus();
+    ref.current?.querySelector<HTMLElement>(window.matchMedia('(pointer: fine)').matches ? 'input,button,textarea,select' : 'button')?.focus();
     return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  }, []);
   return (
     <div className="anim-fade fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={ref} role="dialog" aria-modal="true" aria-label={title} className={`anim-sheet sm:anim-pop safe-bottom max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-panel shadow-[0_20px_60px_rgba(0,0,0,0.6)] sm:rounded-2xl ${wide ? 'sm:max-w-2xl' : 'sm:max-w-[440px]'}`}>

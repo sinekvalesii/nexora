@@ -46,6 +46,14 @@ button { cursor: pointer; -webkit-touch-callout: none; }
   background-image: url('/pattern.svg');
   background-size: 420px 420px;
 }
+@utility msg-text { font-size: var(--msg-size, 15px); }
+html[data-wp="pattern"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="pattern"] { background: #0B1120 url('/pattern.svg') 0 0 / 420px 420px; }
+html[data-wp="plain"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="plain"] { background: #0B1120; }
+html[data-wp="forest"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="forest"] { background: linear-gradient(160deg, #0A2018, #0B1120 70%); }
+html[data-wp="ocean"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="ocean"] { background: linear-gradient(160deg, #0B2540, #0A1626 70%); }
+html[data-wp="dusk"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="dusk"] { background: linear-gradient(160deg, #2A1B3D, #0F1226 70%); }
+html[data-wp="ember"] .chat-bg, .chat-bg.chat-bg.chat-bg[data-wp="ember"] { background: linear-gradient(160deg, #33201A, #14110F 70%); }
+.spoiler { border-radius: 4px; cursor: pointer; background: repeating-linear-gradient(115deg, rgb(249 250 251 / 0.34) 0 2px, rgb(249 250 251 / 0.18) 2px 5px); }
 
 .app-h { height: var(--app-h); }
 .shield-on #root { filter: blur(16px); }
@@ -64,3 +72,6 @@ button { cursor: pointer; -webkit-touch-callout: none; }
 .tail-in::before, .tail-out::before { content: ''; position: absolute; top: 0; width: 8px; height: 13px; }
 .tail-in::before { left: -8px; background: #1F2937; clip-path: polygon(100% 0, 0 0, 100% 100%); border-top-left-radius: 2px; }
 .tail-out::before { right: -8px; background: #134D33; clip-path: polygon(0 0, 100% 0, 0 100%); border-top-right-radius: 2px; }
+
+.no-bar { scrollbar-width: none; }
+.no-bar::-webkit-scrollbar { display: none; }

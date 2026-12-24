@@ -16,14 +16,14 @@ async function user(name, viewport) {
 const sfx = Date.now().toString(36).slice(-5);
 async function register(p, u, d) {
   await p.fill('#r-u', u); await p.fill('#r-d', d); await p.fill('#r-p', 'guclu-parola-123'); await p.fill('#r-c', 'guclu-parola-123');
-  await p.click('button:has-text("Hesap oluştur")'); await p.waitForSelector('text=Sohbetler', { timeout: 30000 });
+  await p.check('[aria-label^=\"Kullanım Koşulları\"]'); await p.click('button:has-text("Hesap oluştur")'); await p.waitForSelector('text=Sohbetler', { timeout: 30000 });
 }
 const A = await user('alice', { width: 1280, height: 800 });
 const B = await user('bob', { width: 390, height: 844 });
 await register(A, `ayse_${sfx}`, 'Ayşe Kaya'); await register(B, `burak_${sfx}`, 'Burak Şen');
 await A.click('button[aria-label="Yeni sohbet"]:visible'); await A.fill('#nc-u', `burak_${sfx}`); await A.click('[role=dialog] button:text-is("Başlat")');
 await A.fill('textarea[aria-label="Mesaj"]', 'Selam Burak'); await A.keyboard.press('Enter');
-await B.waitForSelector('text=Ayşe Kaya'); await B.click('text=Ayşe Kaya'); await B.waitForSelector('text=Selam Burak');
+await B.click('button:has-text("Mesaj istekleri")', { timeout: 15000 }); await B.click('text=Ayşe Kaya'); await B.waitForSelector('[data-mid] >> text=Selam Burak'); await B.click('button:text-is("Kabul et")');
 await B.fill('textarea[aria-label="Mesaj"]', 'Selam Ayşe'); await B.click('button[aria-label="Gönder"]');
 await A.waitForSelector('text=Selam Ayşe');
 

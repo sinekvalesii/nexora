@@ -42,6 +42,7 @@ async function newUser(name: string) {
   const u = uname(name);
   const e = await A.register(api, { username: u, displayName: name, password: 'test-parolasi-123' });
   await e.start(); engines.push(e);
+  await e.updateSettings({ messageRequests: false }); // istek akışı ayrı testte
   return { e, api, username: u };
 }
 async function allRowsText(): Promise<string> {
@@ -140,6 +141,10 @@ describe('Nexora E2EE', () => {
     expect(alice2.account.deviceId).toBe(2);
     await alice2.start();
     await waitFor(() => alice2.convs.has(convAB)); // sync-state ile sohbet listesi geldi
+    // Geçmiş aktarımı: eski mesajlar yeni cihazda; sunucudaki parça şifreli
+    await waitFor(async () => (await alice2.loadMessages(convAB)).some((m) => m.text === 'GIZLI-MESAJ-merhaba-bob-🔐'));
+    expect((await alice2.loadMessages(convAB)).length).toBe((await alice.e.loadMessages(convAB)).length);
+    expect(await allRowsText()).not.toContain('GIZLI-MESAJ');
 
     const convBA = `d:${alice.e.account.userId}`;
     const m = await bob.e.sendMessage(convBA, { text: 'iki cihaza birden' });
@@ -168,6 +173,73 @@ describe('Nexora E2EE', () => {
     await alice.e.updateGroup(g, { remove: [carol.e.account.userId] });
     await waitFor(() => !!carol.e.convs.get(g)?.left);
     await expect(carol.e.sendMessage(g, { text: 'x' })).rejects.toThrow(/üyesi değilsiniz/);
+  });
+
+  it('mesaj isteği: yabancıya bilgi sızmaz, arama çalmaz; kabul edilince iletildi/okundu gider', async () => {
+    const dan = await newUser('dan'), eve = await newUser('eve');
+    await dan.e.updateSettings({ messageRequests: true });
+    const ce = await eve.e.startDirect(dan.username), cd = `d:${eve.e.account.userId}`;
+    let rang = false; dan.e.onCall = () => { rang = true; };
+    const m = await eve.e.sendMessage(ce, { text: 'selam yabancı' });
+    await waitFor(async () => !!(await dan.e.getMessage(m!.id)));
+    expect(dan.e.convs.get(cd)!.request).toBe(true);
+    expect(dan.e.isKnown(eve.e.account.userId)).toBe(false);
+    await dan.e.openConv(cd); await new Promise((r) => setTimeout(r, 500));
+    expect((await eve.e.getMessage(m!.id))!.status).toBe('sent');
+    expect(dan.e.statusAudience()).toEqual([]);
+    // Yabancının eklediği grup da istektir
+    const g = await eve.e.createGroup('Reklam', [dan.username]);
+    await waitFor(() => !!dan.e.convs.get(g)?.request);
+    await dan.e.acceptRequest(cd);
+    await waitFor(async () => ['delivered', 'read'].includes((await eve.e.getMessage(m!.id))!.status!));
+    expect(dan.e.convs.get(cd)!.request).toBeUndefined();
+    await dan.e.openConv(null); expect(rang).toBe(false);
+  });
+
+  it('kendime notlar, anket, bahsetme, sessiz mesaj, kilitli sohbet, klasör', async () => {
+    const self = await alice.e.openSelfChat();
+    const n = await alice.e.sendMessage(self, { text: 'süt al' });
+    expect((await alice.e.getMessage(n!.id))!.status).toBe('read');
+    expect(alice.e.titleOf(alice.e.convs.get(self)!)).toBe('Kendime notlar');
+    await alice.e.editMessage(n!, 'süt ve ekmek al');
+    expect((await alice.e.getMessage(n!.id))!.text).toBe('süt ve ekmek al');
+    expect(alice.e.statusAudience()).not.toContain(alice.e.account.userId);
+
+    const g = await alice.e.createGroup('Anket Grubu', [bob.username, carol.username]);
+    await waitFor(() => bob.e.convs.has(g) && carol.e.convs.has(g));
+    const p = await alice.e.sendMessage(g, { poll: { q: 'GIZLI-ANKET nerede?', options: ['Beşiktaş', ' ', 'Kadıköy'] } });
+    await waitFor(async () => !!(await bob.e.getMessage(p!.id)) && !!(await carol.e.getMessage(p!.id)));
+    expect((await bob.e.getMessage(p!.id))!.poll!.options).toEqual(['Beşiktaş', 'Kadıköy']);
+    await bob.e.vote((await bob.e.getMessage(p!.id))!, [1, 0, 99]); // tek seçimli: yalnızca ilk geçerli oy
+    await carol.e.vote((await carol.e.getMessage(p!.id))!, [0]);
+    await waitFor(async () => Object.keys((await alice.e.getMessage(p!.id))!.votes ?? {}).length === 2);
+    expect((await alice.e.getMessage(p!.id))!.votes).toEqual({ [bob.e.account.userId]: [1], [carol.e.account.userId]: [0] });
+    await carol.e.vote((await carol.e.getMessage(p!.id))!, []);
+    await waitFor(async () => Object.keys((await alice.e.getMessage(p!.id))!.votes ?? {}).length === 1);
+    expect(await allRowsText()).not.toContain('GIZLI-ANKET');
+
+    // Sessize alınmış grupta bahsetme yine de bildirim verir; sessiz mesaj ses istemez
+    await bob.e.setConvFlags(g, { muted: true });
+    const notes: any[] = []; bob.e.onNotify = (x) => notes.push(x);
+    const quiet = await alice.e.sendMessage(g, { text: 'herkese' });
+    await waitFor(async () => !!(await bob.e.getMessage(quiet!.id))); await bob.e.idle();
+    expect(notes.length).toBe(0);
+    await alice.e.sendMessage(g, { text: `@${bob.username} bak`, mentions: [bob.username], silent: true });
+    await waitFor(() => notes.length === 1);
+    expect(notes[0].silent).toBe(true); expect(bob.e.convs.get(g)!.mentioned).toBe(true);
+    // Kilitli sohbet: bildirimde ad ve içerik yok, aramada çıkmaz
+    const convBA = `d:${alice.e.account.userId}`;
+    await bob.e.setConvFlags(convBA, { locked: true });
+    await alice.e.sendMessage(convAB, { text: 'kilitliaranan' });
+    await waitFor(() => notes.length === 2);
+    expect(notes[1]).toMatchObject({ title: 'Nexora', body: 'Yeni mesaj' });
+    expect((await bob.e.search('kilitliaranan')).length).toBe(0);
+    expect(await bob.e.vault.verify('test-parolasi-123')).toBe(true);
+    expect(await bob.e.vault.verify('baska')).toBe(false);
+    await bob.e.setConvFlags(convBA, { locked: false }); bob.e.onNotify = undefined;
+    await alice.e.setFolders([{ id: 'f1', name: 'İş', convs: [g] }]);
+    expect(alice.e.settings.folders[0].name).toBe('İş');
+    const use = await alice.e.storageUsage(); expect(use.text).toBeGreaterThan(0);
   });
 
   it('kaybolan mesajlar süre dolunca yerelden silinir', async () => {
@@ -314,6 +386,18 @@ describe('Nexora E2EE', () => {
     await expect(readBackup(file, 'yanlis')).rejects.toThrow(/hatalı/);
     const back = await readBackup(file, 'yedek-parolasi-9');
     expect(back.length).toBe(entries.length);
+  });
+
+  it('açık kal: parola sormadan açılır, anahtar dışa aktarılamaz, kapatılınca iptal olur', async () => {
+    const { Vault } = await import('../src/crypto/vault');
+    vaultConfig.dbName = `test-remember-${n++}`;
+    const v = await Vault.create('dogru-parola'); await v.put('x', 1);
+    expect(await Vault.unlockRemembered()).toBeNull();
+    await v.remember(true); v.lock();
+    const v2 = (await Vault.unlockRemembered())!; expect(await v2.get('x')).toBe(1);
+    await expect(crypto.subtle.exportKey('raw', (v2 as any).key)).rejects.toThrow();
+    await v2.remember(false); v2.lock();
+    expect(await Vault.unlockRemembered()).toBeNull();
   });
 
   it('kasa: yanlış parola ile açılmaz, diskteki değerler şifrelidir', async () => {

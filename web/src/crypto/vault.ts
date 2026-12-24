@@ -98,6 +98,24 @@ export class Vault {
     return new Vault(db, key);
   }
 
+  /** 'Bu cihazda açık kal': dışa aktarılamayan (non-extractable) CryptoKey tarayıcı deposunda tutulur; ham anahtar diske yazılmaz. */
+  static async unlockRemembered(): Promise<Vault | null> {
+    const db = await openDb();
+    const key = await reqP(db.transaction(META).objectStore(META).get('remembered'));
+    if (key) return new Vault(db, key as CryptoKey);
+    db.close(); return null;
+  }
+  async remember(on: boolean) {
+    const st = this.db.transaction(META, 'readwrite').objectStore(META);
+    if (on) await reqP(st.put(this.k(), 'remembered')); else await reqP(st.delete('remembered'));
+  }
+  /** Parolayı kasayı değiştirmeden doğrula (kilitli sohbetler) */
+  async verify(passcode: string): Promise<boolean> {
+    const meta: Meta = await reqP(this.db.transaction(META).objectStore(META).get('meta'));
+    const kek = await aesKey(await argon2id(passcode, fromB64(meta.kdf.salt), meta.kdf.ops, meta.kdf.mem), ['decrypt']);
+    try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(meta.iv), additionalData: utf8('nexora-vault-v1') }, kek, fromB64(meta.wrapped)); return true; } catch { return false; }
+  }
+
   static async destroy(): Promise<void> {
     await new Promise<void>((res) => { const r = indexedDB.deleteDatabase(vaultConfig.dbName); r.onsuccess = r.onerror = r.onblocked = () => res(); });
   }
@@ -138,6 +156,21 @@ export class Vault {
   async put(name: string, value: unknown): Promise<void> {
     const rec = await this.encryptValue(name, value);
     await reqP(this.db.transaction(KV, 'readwrite').objectStore(KV).put(rec, name));
+  }
+  /** Çok sayıda kaydı tek işlemde yaz */
+  async putMany(entries: [string, unknown][]): Promise<void> {
+    if (!entries.length) return;
+    const recs = await Promise.all(entries.map(async ([k, v]) => [k, await this.encryptValue(k, v)] as const));
+    const t = this.db.transaction(KV, 'readwrite'), st = t.objectStore(KV);
+    for (const [k, rec] of recs) st.put(rec, k);
+    await new Promise<void>((res, rej) => { t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+  }
+  /** Şifreyi çözmeden kayıt boyutları */
+  async sizes(prefix: string): Promise<Map<string, number>> {
+    const st = this.db.transaction(KV).objectStore(KV), range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+    const out = new Map<string, number>();
+    await new Promise<void>((res, rej) => { const c = st.openCursor(range); c.onerror = () => rej(c.error); c.onsuccess = () => { const cur = c.result; if (!cur) return res(); out.set(cur.key as string, cur.value.ct.byteLength); cur.continue(); }; });
+    return out;
   }
   async delete(name: string): Promise<void> {
     await reqP(this.db.transaction(KV, 'readwrite').objectStore(KV).delete(name));

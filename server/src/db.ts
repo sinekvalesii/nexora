@@ -16,6 +16,18 @@ const MIGRATIONS: string[] = [
   readFileSync(join(here, 'schema.sql'), 'utf8'),
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS next_device_id INT NOT NULL DEFAULT 2;`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_v INT NOT NULL DEFAULT 0;`,
+  `CREATE TABLE IF NOT EXISTS server_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS push_subs (
+     user_id UUID NOT NULL, device_id INT NOT NULL,
+     endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (user_id, device_id),
+     FOREIGN KEY (user_id, device_id) REFERENCES devices(user_id, device_id) ON DELETE CASCADE
+   );
+   ALTER TABLE reports ADD COLUMN IF NOT EXISTS message TEXT;
+   ALTER TABLE reports ADD COLUMN IF NOT EXISTS note TEXT;
+   ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
+   ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;`,
 ];
 
 export async function migrate(db: Db): Promise<void> {

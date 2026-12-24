@@ -17,13 +17,13 @@ const A = await user('alice', { width: 1280, height: 800 });
 await A.page.screenshot({ path: `${out}/01-register.png` });
 await A.page.fill('#r-u', `alice_${suffix}`); await A.page.fill('#r-d', 'Alice Yılmaz');
 await A.page.fill('#r-p', 'alice-guclu-parola'); await A.page.fill('#r-c', 'alice-guclu-parola');
-await A.page.click('button:has-text("Hesap oluştur")');
+await A.page.check('[aria-label^=\"Kullanım Koşulları\"]'); await A.page.click('button:has-text("Hesap oluştur")');
 await A.page.waitForSelector('text=Henüz sohbetiniz yok', { timeout: 30000 });
 
 const B = await user('bob', { width: 390, height: 844 });
 await B.page.fill('#r-u', `bob_${suffix}`); await B.page.fill('#r-d', 'Bob Demir');
 await B.page.fill('#r-p', 'bob-guclu-parola-1'); await B.page.fill('#r-c', 'bob-guclu-parola-1');
-await B.page.click('button:has-text("Hesap oluştur")');
+await B.page.check('[aria-label^=\"Kullanım Koşulları\"]'); await B.page.click('button:has-text("Hesap oluştur")');
 await B.page.waitForSelector('text=Henüz sohbetiniz yok', { timeout: 30000 });
 
 await A.page.click('button[aria-label="Yeni sohbet"]:visible');
@@ -31,13 +31,15 @@ await A.page.fill('#nc-u', `bob_${suffix}`); await A.page.click('[role=dialog] b
 await A.page.waitForSelector('textarea[aria-label="Mesaj"]');
 await A.page.fill('textarea[aria-label="Mesaj"]', 'Merhaba Bob! Bu mesaj uçtan uca şifreli 🔐 https://example.com');
 await A.page.keyboard.press('Enter');
+await B.page.click('button:has-text("Mesaj istekleri")', { timeout: 15000 });
 await B.page.waitForSelector('text=Alice Yılmaz', { timeout: 15000 });
 await B.page.screenshot({ path: `${out}/02-mobile-list.png` });
 await B.page.click('text=Alice Yılmaz');
-await B.page.waitForSelector('text=Merhaba Bob!');
+await B.page.waitForSelector('[data-mid] >> text=Merhaba Bob!'); await B.page.screenshot({ path: `${out}/02b-request.png` });
+await B.page.click('button:text-is("Kabul et")'); await B.page.waitForSelector('textarea[aria-label="Mesaj"]');
 await B.page.fill('textarea[aria-label="Mesaj"]', 'Selam Alice, mesajın geldi.');
 await B.page.keyboard.press('Enter');
-await A.page.waitForSelector('text=Selam Alice, mesajın geldi.', { timeout: 15000 });
+await A.page.waitForSelector('[data-mid] >> text=Selam Alice, mesajın geldi.', { timeout: 15000 });
 await A.page.waitForSelector('[aria-label="okundu"]', { timeout: 15000 });
 // Dosya gönderimi
 await A.page.setInputFiles('input[type=file]:not([accept])', { name: 'not.txt', mimeType: 'text/plain', buffer: Buffer.from('gizli dosya içeriği') });

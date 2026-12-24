@@ -9,6 +9,9 @@ const env = (k: string, d?: string) => {
   return v;
 };
 
+// Play Console'a yükleme anahtarının (gizli olmayan) parmak izi. Play'in kendi imza anahtarının parmak izi ANDROID_CERT_SHA256 ile eklenir.
+const UPLOAD_CERT_SHA256 = '08:35:E0:B0:A0:AC:EA:63:66:DE:19:55:0A:DB:7C:81:34:CB:A3:F8:76:88:FF:19:99:4E:94:73:CF:60:8D:43';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const db = createPool(env('DATABASE_URL'));
 await migrate(db);
@@ -24,6 +27,7 @@ const app = await buildApp({
   pubsub: env('PUBSUB', 'memory') === 'postgres' ? 'postgres' : 'memory',
   mediaQuotaBytes: Number(env('MEDIA_QUOTA_MB', '100')) * 1024 * 1024,
   mediaTtlDays: Number(env('MEDIA_TTL_DAYS', '30')),
+  androidCertSha256: env('ANDROID_CERT_SHA256', UPLOAD_CERT_SHA256).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean).concat(process.env.ANDROID_CERT_SHA256 ? [UPLOAD_CERT_SHA256] : []),
   iceServers: process.env.ICE_SERVERS ? JSON.parse(process.env.ICE_SERVERS) : undefined,
 }, db);
 await app.listen({ host: '0.0.0.0', port });

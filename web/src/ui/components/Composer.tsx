@@ -5,6 +5,8 @@ import { IcClose, IcEdit, IcFile, IcImage, IcMic, IcPlus, IcSend, IcSmile, IcTra
 import { duration } from '../format';
 import { toast, toastError } from '../toast';
 import { authorColor } from './Bubble';
+import { PollComposer } from './Poll';
+import { Avatar } from './Avatar';
 
 const EMOJI: [string, string][] = [
   ['Sık kullanılan', '😂 ❤️ 👍 🙏 😍 😭 😊 🔥 🥰 😅 👏 🎉 😘 🤣 😁 🙈'],
@@ -40,6 +42,9 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   const [attachMenu, setAttachMenu] = useState(false);
   const [busy, setBusy] = useState<string>('');
   const [rec, setRec] = useState<Rec | null>(null);
+  const [poll, setPoll] = useState(false);
+  const [sendMenu, setSendMenu] = useState(false);
+  const lp = useRef<ReturnType<typeof setTimeout>>(undefined); const lpFired = useRef(false);
   const [, tick] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileDoc = useRef<HTMLInputElement>(null);
@@ -57,12 +62,20 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
   if (conv.left) return <div className="safe-bottom bg-panel px-4 py-4 text-center text-[14px] text-muted">Bu gruba artık mesaj gönderemezsiniz çünkü grubun üyesi değilsiniz.</div>;
   if (blocked) return <div className="safe-bottom bg-panel px-4 py-4 text-center text-[14px] text-muted">Engellediğiniz kişiye mesaj gönderemezsiniz. <button className="text-accent" onClick={() => void e.setBlocked(conv.peer!, false)}>Engeli kaldır</button></div>;
 
-  const send = async () => {
+  // @bahsetme önerileri (yalnızca gruplarda)
+  const members = conv.type === 'group' ? (conv.members ?? []).filter((u) => u !== e.account.userId).map((u) => e.contacts.get(u)).filter((c) => !!c?.username) : [];
+  const at = conv.type === 'group' ? /(?:^|\s)@([\w.çğıöşü]*)$/i.exec(text) : null;
+  const sugg = at ? members.filter((c) => c!.username.startsWith(at[1].toLowerCase()) || c!.displayName.toLocaleLowerCase('tr').startsWith(at[1].toLocaleLowerCase('tr'))).slice(0, 5) : [];
+  const mention = (u: string) => { setText((t) => t.replace(/@[\w.çğıöşü]*$/i, `@${u} `)); ta.current?.focus({ preventScroll: true }); };
+
+  const send = async (silent = false) => {
+    setSendMenu(false);
     const t = text.trim(); if (!t) return;
+    const mentions = members.map((c) => c!.username).filter((u) => new RegExp(`(^|[^\\w.])@${u.replace(/\./g, '\\.')}(?![\\w])`, 'i').test(t));
     try {
       setText('');
       if (editing) await e.editMessage(editing, t);
-      else { e.sendTyping(convId, false); const p = e.sendMessage(convId, { text: t, replyTo: reply }); onDone(); await p; }
+      else { e.sendTyping(convId, false); const p = e.sendMessage(convId, { text: t, replyTo: reply, mentions, silent }); onDone(); await p; }
       onDone();
       if (!desktop()) ta.current?.focus({ preventScroll: true }); // klavye açık kalsın
     } catch (x) { setText(t); toastError(x); }
@@ -172,12 +185,23 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
           ))}
         </div>
       )}
+      {sugg.length > 0 && (
+        <div className="anim-fade border-b border-line py-1" role="listbox" aria-label="Bahset">
+          {sugg.map((c) => <button key={c!.userId} role="option" aria-selected={false} className="row-btn gap-3 py-2" onMouseDown={(x) => x.preventDefault()} onClick={() => mention(c!.username)}><Avatar name={c!.displayName} userId={c!.userId} hasAvatar={c!.hasAvatar} size={32} version={c!.avatarV} /><span className="truncate text-[15px]">{c!.displayName}</span><span className="truncate text-[13px] text-faint">@{c!.username}</span></button>)}
+        </div>
+      )}
+      {poll && <PollComposer convId={convId} onClose={() => setPoll(false)} />}
+      {sendMenu && (<>
+        <div className="fixed inset-0 z-20" onClick={() => setSendMenu(false)} />
+        <div className="anim-pop absolute bottom-[calc(100%+6px)] right-2 z-30 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu"><button role="menuitem" className="row-btn py-2.5 text-[15px]" onClick={() => void send(true)}>Sessiz gönder</button></div>
+      </>)}
       {attachMenu && (<>
         <div className="fixed inset-0 z-20" onClick={() => setAttachMenu(false)} />
         <div className="anim-pop absolute bottom-[calc(100%+6px)] left-2 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" style={{ transformOrigin: 'bottom left' }}>
           <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileDoc.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#7C5CFC]/20 text-[#A78BFA]"><IcFile size={17} /></span> Belge</button>
           <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileMedia.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2563EB]/20 text-[#60A5FA]"><IcImage size={17} /></span> Fotoğraf ve video</button>
           <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => fileOnce.current?.click()}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-[13px] font-bold text-accent">1</span> Tek görüntülemelik</button>
+          <button role="menuitem" className="row-btn gap-3.5 py-2.5 text-[15px]" onClick={() => { setAttachMenu(false); setPoll(true); }}><span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F59E0B]/20 text-[#FBBF24]"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M5 6h9M5 12h14M5 18h6" /></svg></span> Anket</button>
         </div>
       </>)}
       <input ref={fileDoc} type="file" multiple hidden onChange={(x) => void attach(x.target.files)} />
@@ -208,7 +232,9 @@ export function Composer({ convId, reply, editing, onDone }: { convId: ConvId; r
                 onPaste={(x) => { if (x.clipboardData.files.length) { x.preventDefault(); void attach(x.clipboardData.files); } }} />
             </div>
             {text.trim() || editing
-              ? <button className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-night transition-transform active:scale-95" aria-label="Gönder" onMouseDown={(x) => x.preventDefault()} onClick={() => void send()}>{editing ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4.5 4.5L19 7" /></svg> : <IcSend size={20} />}</button>
+              ? <button className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-night transition-transform active:scale-95" aria-label="Gönder" onMouseDown={(x) => x.preventDefault()} onClick={() => { if (lpFired.current) { lpFired.current = false; return; } void send(); }}
+                  onContextMenu={(x) => { x.preventDefault(); if (!editing) setSendMenu(true); }}
+                  onTouchStart={() => { lpFired.current = false; if (!editing) lp.current = setTimeout(() => { lpFired.current = true; navigator.vibrate?.(12); setSendMenu(true); }, 450); }} onTouchEnd={() => clearTimeout(lp.current)}>{editing ? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4.5 4.5L19 7" /></svg> : <IcSend size={20} />}</button>
               : <button className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-night transition-transform active:scale-95 disabled:opacity-50" aria-label="Sesli mesaj kaydet" onClick={() => void startRec()} disabled={!!busy}><IcMic size={21} /></button>}
           </>
         )}

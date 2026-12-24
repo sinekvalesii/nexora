@@ -25,7 +25,7 @@ export async function register(api: Api, p: { username: string; displayName: str
   const { vault, store } = await freshDevice(p.password);
   const identity = await P.generateIdentity();
   const device = await P.setupDevice(vault, store, identity, deviceName());
-  const r = await api.post('/v1/auth/register', { username: p.username, displayName: p.displayName, password: p.password, identityKey: toB64(identity.pubKey), device });
+  const r = await api.post('/v1/auth/register', { username: p.username, displayName: p.displayName, password: p.password, identityKey: toB64(identity.pubKey), device, acceptTerms: true });
   const acct: Account = { userId: r.userId, deviceId: r.deviceId, username: p.username.toLowerCase(), displayName: p.displayName };
   await vault.put('acct', acct);
   return new Engine(api, vault, acct);
@@ -86,10 +86,15 @@ export async function approveLink(engine: Engine, qr: string) {
 }
 
 export async function unlock(api: Api, passcode: string) {
-  const vault = await Vault.unlock(passcode);
+  return open(api, await Vault.unlock(passcode));
+}
+/** 'Açık kal' seçiliyse parola sormadan aç; seçili değilse null */
+export async function resume(api: Api) {
+  const vault = await Vault.unlockRemembered();
+  return vault ? open(api, vault) : null;
+}
+async function open(api: Api, vault: Vault) {
   const acct = await vault.get<Account>('acct');
   if (!acct) throw new Error('Hesap bilgisi bulunamadı');
-  const s = await api.get('/v1/auth/session');
-  if (s.userId !== acct.userId || s.deviceId !== acct.deviceId) throw new Error('Oturum bu cihazla eşleşmiyor');
   return new Engine(api, vault, acct);
 }

@@ -6,14 +6,14 @@ import { createPool, migrate } from '../src/db.js';
 export const ORIGIN = 'http://localhost:5173';
 export const DB_URL = process.env.TEST_DATABASE_URL ?? 'postgres://nexora:nexora_dev@localhost:5432/nexora_test';
 
-export async function setup() {
+export async function setup(extra: Record<string, unknown> = {}) {
   const db = createPool(DB_URL);
   await db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
   await migrate(db);
   const logs: string[] = [];
   const logStream = new PassThrough();
   logStream.on('data', (c) => logs.push(c.toString()));
-  const app = await buildApp({ databaseUrl: DB_URL, origin: ORIGIN, cookieSecure: false, logLevel: 'debug', logStream, rateLimitMax: 10_000, authRateMax: 10_000, pubsub: (process.env.PUBSUB as any) ?? 'memory' }, db);
+  const app = await buildApp({ databaseUrl: DB_URL, origin: ORIGIN, cookieSecure: false, logLevel: 'debug', logStream, rateLimitMax: 10_000, authRateMax: 10_000, pubsub: (process.env.PUBSUB as any) ?? 'memory', ...extra }, db);
   await app.ready();
   return { app, db, logs };
 }
@@ -41,6 +41,6 @@ export class Client {
     return { status: res.statusCode, json, res };
   }
   register(username: string, password = 'cok-guclu-parola-123', identityKey = b64(33), device = fakeDevice()) {
-    return this.req('POST', '/v1/auth/register', { username, displayName: username, password, identityKey, device });
+    return this.req('POST', '/v1/auth/register', { username, displayName: username, password, identityKey, device, acceptTerms: true });
   }
 }

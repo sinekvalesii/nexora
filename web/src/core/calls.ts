@@ -14,8 +14,8 @@ export interface CallState {
 }
 type Sig = Extract<Content, { kind: 'call-offer' | 'call-answer' | 'call-end' }>;
 
-const RING_TIMEOUT_MS = 45_000;
-const OFFER_MAX_AGE_MS = 40_000;
+const RING_TIMEOUT_MS = 60_000;
+const OFFER_MAX_AGE_MS = 55_000;
 
 export class CallManager {
   call: CallState | null = null;
@@ -90,7 +90,7 @@ export class CallManager {
       const pc = await this.makePc(local);
       await pc.setLocalDescription(await pc.createOffer());
       const sdp = await this.gathered(pc);
-      await this.e.sendSignal(peer, { kind: 'call-offer', callId: id, ts: Date.now(), video, sdp });
+      await this.e.sendSignal(peer, { kind: 'call-offer', callId: id, ts: Date.now(), video, sdp }, 'call');
       this.tone = new Tone('ringback');
       this.timer = setTimeout(() => void this.hangup('timeout'), RING_TIMEOUT_MS);
     } catch (err: any) {
@@ -169,6 +169,8 @@ export class CallManager {
         await this.e.sendSignal(from, { kind: 'call-answer', callId: s.callId, sdp: await this.gathered(this.pc) });
         return;
       }
+      // Yabancılardan (kabul edilmemiş mesaj isteği dahil) arama çalmaz
+      if (!this.e.isKnown(from)) return;
       if (Date.now() - serverTs > OFFER_MAX_AGE_MS) { void this.e.logCall(from, { video: s.video, outgoing: false, missed: true }); return; }
       if (this.e.blocked.has(from)) return;
       if (this.call) { void this.e.sendSignal(from, { kind: 'call-end', callId: s.callId, reason: 'busy' }).catch(() => {}); void this.e.logCall(from, { video: s.video, outgoing: false, missed: true }); return; }

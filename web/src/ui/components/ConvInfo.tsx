@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Attachment, Message } from '../../core/types';
 import { MuteDialog } from './ConvActions';
+import { ReportDialog } from './ReportDialog';
+import { toastError as tErr } from '../toast';
 import { bytes, listTime } from '../format';
 import { IcFile } from './icons';
 import { useEngine } from '../useEngine';
@@ -24,7 +26,9 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
   const [tab, setTab] = useState<'media' | 'docs' | 'links' | null>(null);
   useEffect(() => { void e.sharedMedia(convId).then(setShared); }, [convId, e.version]); // eslint-disable-line
   const [rename, setRename] = useState(c.name ?? '');
-  const title = c.type === 'group' ? c.name ?? 'Grup' : ct?.displayName ?? '…';
+  const title = e.titleOf(c);
+  const self = e.isSelf(c);
+  const [report, setReport] = useState(false);
   const blocked = c.peer ? e.blocked.has(c.peer) : false;
   const run = async (fn: () => Promise<unknown>, ok?: string) => { try { await fn(); if (ok) toast(ok); } catch (x) { toastError(x); } };
 
@@ -53,7 +57,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
         </div>
       )}
       <div className="-mx-5 mt-5 divide-y divide-line border-y border-line">
-        {c.type === 'direct' && <button className="row-btn" onClick={onSafety}><IcShield className="text-accent" /> <span className="flex-1 text-sm">Güvenlik numarasını doğrula</span></button>}
+        {c.type === 'direct' && !self && <button className="row-btn" onClick={onSafety}><IcShield className="text-accent" /> <span className="flex-1 text-sm">Güvenlik numarasını doğrula</span></button>}
         <div className="flex items-center gap-3 px-4 py-3">
           <IcTimer className="text-muted" /><span className="flex-1 text-sm">Kaybolan mesajlar</span>
           <select className="input w-auto py-1.5" value={c.timer ?? 0} disabled={c.left} onChange={(x) => void run(() => e.setTimer(convId, Number(x.target.value)))} aria-label="Kaybolan mesaj süresi">
@@ -64,6 +68,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
           <Toggle label="Bildirimleri sessize al" hint={e.isMuted(c) && c.mutedUntil ? `${new Date(c.mutedUntil).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })} tarihine kadar` : undefined} checked={e.isMuted(c)} onChange={(v) => (v ? setMuteDlg(true) : void e.setConvFlags(convId, { muted: false }))} />
           <Toggle label="Sohbeti sabitle" checked={!!c.pinned} onChange={(v) => void e.setConvFlags(convId, { pinned: v })} />
           <Toggle label="Arşivle" checked={!!c.archived} onChange={(v) => void e.setConvFlags(convId, { archived: v })} />
+          <Toggle label="Sohbeti kilitle" hint="Listede görünmez, parolanızla açılır; bildirimde ad ve içerik gösterilmez." checked={!!c.locked} onChange={(v) => void e.setConvFlags(convId, { locked: v }).catch(tErr)} />
         </div>
       </div>
 
@@ -96,9 +101,9 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
       )}
 
       <div className="-mx-5 mt-5 border-t border-line">
-        {c.type === 'direct' && c.peer && <>
+        {c.type === 'direct' && c.peer && !self && <>
           <button className="row-btn text-danger" onClick={() => blocked ? void run(() => e.setBlocked(c.peer!, false), 'Engel kaldırıldı') : setConfirm('block')}><IcBlock /> <span className="text-sm">{blocked ? 'Engeli kaldır' : `${title} adlı kişiyi engelle`}</span></button>
-          <button className="row-btn text-danger" onClick={() => void run(() => e.report(c.peer!, 'spam'), 'Bildirildi. Mesaj içerikleri paylaşılmaz.')}><IcFlag /> <span className="text-sm">Bildir</span></button>
+          <button className="row-btn text-danger" onClick={() => setReport(true)}><IcFlag /> <span className="text-sm">Bildir</span></button>
         </>}
         {c.type === 'group' && !c.left && <button className="row-btn text-danger" onClick={() => setConfirm('leave')}><IcLogout /> <span className="text-sm">Gruptan çık</span></button>}
         <button className="row-btn text-danger" onClick={() => setConfirm('clear')}><IcTrash /> <span className="text-sm">Sohbeti temizle</span></button>
@@ -120,6 +125,7 @@ export function ConvInfo({ convId, onClose, onSafety, onOpen, onDeleted }: { con
           </div>
         </div>
       )}
+      {report && c.peer && <ReportDialog userId={c.peer} onClose={() => setReport(false)} />}
       {muteDlg && <MuteDialog count={1} onPick={(ms) => void e.setConvFlags(convId, { muted: true, mutedUntil: ms ? Date.now() + ms : undefined })} onClose={() => setMuteDlg(false)} />}
     </Modal>
   );

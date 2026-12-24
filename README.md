@@ -23,8 +23,20 @@
 - Kişi/grup bilgisinde ortak medya, belgeler ve bağlantılar; sohbeti metin olarak dışa aktarma; tümünü okundu sayma
 - Bu ayarlar bağlı cihazlarınız arasında şifreli olarak eşitlenir
 
+**Mesaj istekleri, anketler ve düzen**
+- Mesaj istekleri: tanımadığınız kişiler (ve sizi ekledikleri gruplar) önce istek kutusuna düşer; kabul edene kadar iletildi/okundu bilgisi gitmez, arama çalmaz, fotoğraf kendiliğinden inmez
+- Anket (tek/çok seçimli), grupta @bahsetme (sessize alınmış grupta da bildirir), sessiz gönderme (gönder düğmesine uzun basın)
+- Biçimlendirme: `*kalın*` `_italik_` `~çizili~` `` `kod` `` `||gizli||`
+- Sohbet klasörleri, parolayla açılan kilitli sohbetler, Kendime notlar, çoklu mesaj seçimi, duvar kâğıdı ve yazı boyutu
+- Profil bağlantısı ve QR kodu (`/u/kullanici`), depolama yönetimi (sohbete ve boyuta göre), art arda sesli mesaj çalma
+- Uygulama kapalıyken bildirim (Web Push): bildirim servisine içerik ve gönderen verilmez
+- Yeni bağlanan cihaza şifreli mesaj geçmişi aktarımı; isteğe bağlı "bu cihazda açık kal"; çevrimdışıyken sohbetleri okuma
+
+**Android uygulaması**
+- `android/`: sitenin kendisini tam ekran açan Trusted Web Activity. Siteye gelen her yenilik uygulamaya mağaza güncellemesi olmadan ulaşır. Ayrıntı: [android/README.md](android/README.md)
+
 **Durum, tek görüntüleme ve aramalar**
-- Durum (hikâye): metin, fotoğraf ve video; 24 saat sonra kaybolur, görüntüleyenler listesi, duruma yanıt, gizlilik (kişilerim / hariç tutulanlar / yalnızca seçilenler). Durumlar kişilere uçtan uca şifreli dağıtılır; sunucu durum ile mesajı birbirinden ayıramaz.
+- Durum (hikâye): metin, fotoğraf ve video; 24 saat sonra kaybolur, görüntüleyenler listesi, duruma yanıt, gizlilik (kişilerim / hariç tutulanlar / yalnızca seçilenler). Durumlar kişilere uçtan uca şifreli dağıtılır; istenirse tümüyle gizlenebilir.
 - Tek görüntülemelik fotoğraf ve video: alıcı bir kez açar, medya cihaza yazılmaz, kapatılınca anahtarı her iki tarafta da silinir; iletilemez.
 - Birebir sesli ve görüntülü arama (WebRTC): DTLS-SRTP ile uçtan uca şifreli; DTLS parmak izleri Signal kanalıyla taşındığı için sunucu araya giremez. Sessize alma, kamera aç/kapat, ön/arka kamera, sesli aramayı görüntülüye yükseltme, çoklu cihazda çalma, meşgul/reddedildi/cevapsız kayıtları.
 
@@ -114,6 +126,7 @@ Sunucu açılışta şemayı otomatik oluşturur/günceller.
 | `MEDIA_QUOTA_MB` | hayır | Kullanıcı başına şifreli medya kotası, varsayılan 100 |
 | `MEDIA_TTL_DAYS` | hayır | Medyanın sunucuda tutulma süresi, varsayılan 30 |
 | `ICE_SERVERS` | hayır | Aramalar için STUN/TURN listesi (JSON), ör. `[{"urls":"turn:ornek.com:3478","username":"u","credential":"p"}]`. Varsayılan: ücretsiz Cloudflare ve Google STUN |
+| `ANDROID_CERT_SHA256` | hayır | Google Play'in uygulama imzalama anahtarının SHA-256 parmak izi (virgülle birden çok). Play'den kurulan uygulamanın tam ekran açılması için gerekir |
 | `LOG_LEVEL` | hayır | `info`, `warn`… (gövdeler hiçbir seviyede loglanmaz) |
 
 Gizli bilgileri kaynak koduna yazmayın; `.env` dosyası `.gitignore` içindedir.
@@ -153,6 +166,21 @@ HTTPS için önüne ücretsiz **Caddy** (otomatik Let's Encrypt) veya **Cloudfla
 
 **Cloudflare Pages hakkında:** İstemci statik olarak Pages'e konabilir; ancak `*.pages.dev` ile `*.onrender.com` farklı siteler olduğundan `SameSite=Strict` çerezler çalışmaz. Pages kullanmak istiyorsanız ikisini aynı alan adının alt alan adlarına bağlayın (ör. `app.ornek.com` + `api.ornek.com`). Önerilen yol tek origin'dir.
 
+## Bildirimleri inceleme ve hesap askıya alma
+
+Kullanıcı bildirimleri `reports` tablosunda birikir. Neon panelindeki **SQL Editor**'de:
+
+```sql
+-- Son bildirimler (çocuk güvenliği önce)
+SELECT r.created_at, r.reason, u.username AS bildirilen, r.message, r.note
+FROM reports r JOIN users u ON u.id = r.reported_id
+ORDER BY (r.reason = 'child_safety') DESC, r.created_at DESC LIMIT 50;
+
+-- Hesabı askıya al (geri almak için FALSE)
+UPDATE users SET suspended = TRUE WHERE username = 'kullanici';
+DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = 'kullanici');
+```
+
 ## Testler
 
 ```bash
@@ -160,9 +188,11 @@ HTTPS için önüne ücretsiz **Caddy** (otomatik Let's Encrypt) veya **Cloudfla
 npm test
 ```
 
-- **Sunucu (16 test):** kayıt/giriş, çerez bayrakları, kaba kuvvet kilidi, CSRF/Origin, yetkilendirme, SQL enjeksiyonu, CSP/XSS başlıkları ve SVG reddi, ön anahtar tüketimi, cihaz uyuşmazlığı (409/410), WebSocket kimlik doğrulama ve başkasının zarfını silememe, engelleme, TOTP, QR eşleştirme ve cihaz kaldırma, medya erişimi, **loglara şifreli içerik/parola/belirteç sızmaması**, parola değişikliği.
-- **İstemci (15 test):** gerçek sunucu + gerçek Signal Protocol istemcileriyle: **sunucunun hiçbir tablosunda düz metin bulunmaması**, X3DH ön anahtar mesajı, iletildi/okundu, yanıt/düzenleme/silme/tepki, sahte düzenlemenin reddi, şifreli medya ve değiştirilmiş blobun reddi, çoklu cihaz eşleştirme ve senkronizasyon, grup yetkileri, kaybolan mesajlar, kimlik değişikliği uyarısı ve doğrulanmış kişide gönderim engeli, şifreli yedek, şifreli kasa; güvenlik numarasının referans libsignal uygulamasıyla birebir aynı olması.
+- **Sunucu (21 test):** push uç noktası kısıtı (SSRF), kapalı/donmuş cihaza bildirim, koşul onayı, bildirme ve askıya alma, assetlinks, kayıt/giriş, çerez bayrakları, kaba kuvvet kilidi, CSRF/Origin, yetkilendirme, SQL enjeksiyonu, CSP/XSS başlıkları ve SVG reddi, ön anahtar tüketimi, cihaz uyuşmazlığı (409/410), WebSocket kimlik doğrulama ve başkasının zarfını silememe, engelleme, TOTP, QR eşleştirme ve cihaz kaldırma, medya erişimi, **loglara şifreli içerik/parola/belirteç sızmaması**, parola değişikliği.
+- **İstemci (25 test):** mesaj istekleri, anket, bahsetme, kilitli sohbet, geçmiş aktarımı, biçimlendirme, gerçek sunucu + gerçek Signal Protocol istemcileriyle: **sunucunun hiçbir tablosunda düz metin bulunmaması**, X3DH ön anahtar mesajı, iletildi/okundu, yanıt/düzenleme/silme/tepki, sahte düzenlemenin reddi, şifreli medya ve değiştirilmiş blobun reddi, çoklu cihaz eşleştirme ve senkronizasyon, grup yetkileri, kaybolan mesajlar, kimlik değişikliği uyarısı ve doğrulanmış kişide gönderim engeli, şifreli yedek, şifreli kasa; güvenlik numarasının referans libsignal uygulamasıyla birebir aynı olması.
 - **Tarayıcı duman testi:** `tools/ui-smoke.mjs` iki tarayıcıda kayıt, mesaj, dosya, fotoğraf, tepki, güvenlik numarası, kilit/açma, grup ve QR koduyla cihaz eşleştirmeyi uçtan uca dener.
+
+- **Mobil görünüm:** `tools/ui-mobile.mjs` yeni özellikleri, geri tuşunu ve service worker bildirimlerini telefon boyutunda dener.
 
 CI (`.github/workflows/ci.yml`) her push'ta tip denetimi, iki pub/sub modunda sunucu testleri, istemci testleri, derleme ve `npm audit` çalıştırır.
 

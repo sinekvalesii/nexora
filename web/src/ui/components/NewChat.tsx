@@ -12,7 +12,7 @@ export function NewChat({ onClose, onOpen, onGroup }: { onClose: () => void; onO
     ev.preventDefault(); setErr(''); setBusy(true);
     try { onOpen(await e.startDirect(u)); } catch (x: any) { setErr(x.status === 404 ? 'Bu kullanıcı adıyla kimse bulunamadı' : x.message); } finally { setBusy(false); }
   };
-  const recent = [...e.contacts.values()].filter((c) => !c.blocked).sort((a, b) => a.displayName.localeCompare(b.displayName, 'tr')).slice(0, 50);
+  const recent = [...e.contacts.values()].filter((c) => !c.blocked && c.username && !e.convs.get(`d:${c.userId}`)?.request).sort((a, b) => a.displayName.localeCompare(b.displayName, 'tr')).slice(0, 50);
   return (
     <Modal title="Yeni sohbet" onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
@@ -27,7 +27,7 @@ export function NewChat({ onClose, onOpen, onGroup }: { onClose: () => void; onO
         <p className="label px-5">Kişiler</p>
         {recent.map((c) => <button key={c.userId} className="row-btn" onClick={() => void e.startDirect(c.username).then(onOpen)}>
           <Avatar name={c.displayName} userId={c.userId} hasAvatar={c.hasAvatar} size={40} version={c.avatarV} />
-          <div className="min-w-0"><div className="truncate text-sm font-medium">{c.displayName}</div><div className="truncate text-xs text-muted">@{c.username}</div></div></button>)}
+          <div className="min-w-0"><div className="truncate text-sm font-medium">{c.userId === e.account.userId ? 'Kendime notlar' : c.displayName}</div><div className="truncate text-xs text-muted">@{c.username}</div></div></button>)}
       </div>}
     </Modal>
   );

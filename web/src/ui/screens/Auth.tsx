@@ -1,3 +1,4 @@
+import { TermsText } from '../components/TermsGate';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import type { Api } from '../../lib/api';
 const loadA = () => import('../../core/account');
@@ -37,9 +38,11 @@ export function AuthScreen({ api, onReady }: { api: Api; onReady: (e: Engine) =>
 
 function Register({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) {
   const [f, setF] = useState({ username: '', displayName: '', password: '', confirm: '' });
+  const [terms, setTerms] = useState(false);
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr('');
+    if (!terms) return setErr('Devam etmek için Kullanım Koşulları\'nı kabul edin');
     if (f.password !== f.confirm) return setErr('Parolalar eşleşmiyor');
     if (f.password.length < 10) return setErr('Parola en az 10 karakter olmalı');
     setBusy(true);
@@ -57,6 +60,7 @@ function Register({ api, onReady }: { api: Api; onReady: (e: Engine) => void }) 
       <div><label className="label" htmlFor="r-c">Parola (tekrar)</label>
         <input id="r-c" className="input" type="password" autoComplete="new-password" required value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></div>
       <p className="text-xs text-muted">Bu parola, bu cihazdaki mesajlarınızı da korur. Unutursanız kurtarılamaz.</p>
+      <TermsText checked={terms} onChange={setTerms} />
       <ErrorText>{err}</ErrorText>
       <button className="btn-primary w-full" disabled={busy}>{busy ? 'Anahtarlar oluşturuluyor…' : 'Hesap oluştur'}</button>
     </form>

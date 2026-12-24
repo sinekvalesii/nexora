@@ -14,6 +14,9 @@ import { time as fmtTime, dayLabel as fmtDay } from '../format';
 import { toast, toastError } from '../toast';
 import { SafetyNumber } from './SafetyNumber';
 import { IcPhone, IcVideo, useCalls } from './CallScreen';
+import { ReportDialog } from './ReportDialog';
+import { useBack } from '../back';
+import { IcFlag, IcCheck } from './icons';
 
 const QUICK = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 const MORE_EMOJI = '🔥 👏 🎉 🤔 😍 😡 💯 ✅ 👀 🙌 🤝 😅 🥲 😎 🤩 💔 😴 🤯'.split(' ');
@@ -24,7 +27,8 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const conv = e.convs.get(convId)!;
   const msgs = e.messages.get(convId) ?? [];
   const contact = conv.peer ? e.contacts.get(conv.peer) : undefined;
-  const title = conv.type === 'group' ? conv.name ?? 'Grup' : contact?.displayName ?? 'Kişi';
+  const title = e.titleOf(conv);
+  const self = e.isSelf(conv);
   const typingUsers = [...(e.typing.get(convId)?.keys() ?? [])];
   const [reply, setReply] = useState<Message>();
   const [editing, setEditing] = useState<Message>();
@@ -33,7 +37,10 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const [once, setOnce] = useState<{ m: Message; url: string } | null>(null);
   const [info, setInfo] = useState(false);
   const [safety, setSafety] = useState(false);
-  const [forward, setForward] = useState<Message>();
+  const [forward, setForward] = useState<Message[]>();
+  const [report, setReport] = useState<Message>();
+  const [sel, setSel] = useState<Set<string> | null>(null);
+  const [delSel, setDelSel] = useState(false);
   const [search, setSearch] = useState<string | null>(null);
   const [hl, setHl] = useState<string | undefined>(jumpTo);
   const [headMenu, setHeadMenu] = useState(false);
@@ -41,6 +48,18 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
   const [muteDlg, setMuteDlg] = useState(false);
   const [pinnedM, setPinnedM] = useState<Message>();
   useEffect(() => { if (conv.pinnedMsg) void e.getMessage(conv.pinnedMsg).then((m) => setPinnedM(m && !m.deleted ? m : undefined)); else setPinnedM(undefined); }, [conv.pinnedMsg, e.version]); // eslint-disable-line
+  useBack(!!sel, () => setSel(null));
+  useBack(!!menu, () => setMenu(null));
+  const toggleSel = useCallback((m: Message) => setSel((x) => { const n = new Set(x); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n.size ? n : null; }), []);
+  const picked = sel ? msgs.filter((m) => sel.has(m.id)) : [];
+  // Sesli mesaj bitince, aynı kişiden hemen sonra gelen sesli mesajı çal
+  useEffect(() => {
+    const h = (x: Event) => {
+      const id = (x as CustomEvent).detail, i = msgs.findIndex((m) => m.attachments?.some((a) => a.mediaId === id));
+      const nx = msgs[i + 1]; if (i >= 0 && nx?.author === msgs[i].author && nx.attachments?.[0]?.kind === 'audio') window.dispatchEvent(new CustomEvent('nx-audio-play', { detail: nx.attachments[0].mediaId }));
+    };
+    window.addEventListener('nx-audio-ended', h); return () => window.removeEventListener('nx-audio-ended', h);
+  }, [msgs]);
   const calls = useCalls();
   const call = (video: boolean) => { if (conv.peer) void calls.start(conv.peer, video).catch(toastError); };
   const [unreadFrom] = useState(() => e.unreadFrom.get(convId));
@@ -107,7 +126,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
     hideDate.current = setTimeout(() => setFloatDate((d) => (d ? { ...d, on: false } : d)), 1200);
   };
 
-  const status = conv.type === 'group'
+  const status = self ? 'Yalnızca sizin cihazlarınızda' : conv.type === 'group'
     ? typingUsers.length ? `${typingUsers.map((u) => e.nameOf(u)).join(', ')} yazıyor…` : (conv.members ?? []).map((m) => (m === e.account.userId ? 'Siz' : e.nameOf(m))).join(', ')
     : typingUsers.length ? 'yazıyor…' : lastSeen(e.presence.get(conv.peer!)) || (contact ? `@${contact.username}` : '');
 
@@ -121,6 +140,16 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
 
   return (
     <div className="relative flex h-full min-h-0 flex-col">
+      {sel && (
+        <header className="anim-fade safe-top absolute inset-x-0 top-0 z-30 bg-panel"><div className="flex h-[60px] items-center gap-0.5 px-1.5">
+          <button className="icon-btn" onClick={() => setSel(null)} aria-label="Seçimi kapat"><IcClose /></button>
+          <span className="flex-1 pl-1 text-[19px] font-medium tabular">{sel.size}</span>
+          <button className="icon-btn" aria-label="Seçilenleri yıldızla" onClick={() => { const on = !picked.every((m) => m.starred); void Promise.all(picked.map((m) => e.star(m, on))).then(() => toast(on ? 'Yıldızlandı' : 'Yıldız kaldırıldı')); setSel(null); }}><IcStar /></button>
+          {picked.some((m) => m.text) && <button className="icon-btn" aria-label="Seçilenleri kopyala" onClick={() => { void navigator.clipboard.writeText(picked.filter((m) => m.text).map((m) => m.text).join('\n')).then(() => toast('Kopyalandı')).catch(toastError); setSel(null); }}><IcCopy /></button>}
+          <button className="icon-btn" aria-label="Seçilenleri sil" onClick={() => setDelSel(true)}><IcTrash /></button>
+          <button className="icon-btn disabled:opacity-40" aria-label="Seçilenleri ilet" disabled={picked.some((m) => m.viewOnce)} onClick={() => setForward(picked)}><IcForward /></button>
+        </div></header>
+      )}
       <header className="safe-top z-10 flex shrink-0 items-center gap-1 bg-panel pr-1.5">
         <div className="flex h-[60px] w-full items-center gap-1">
           <button className="icon-btn ml-1 md:hidden" onClick={onBack} aria-label="Geri"><IcBack /></button>
@@ -131,7 +160,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
               <div className={`truncate text-[13px] leading-tight ${typingUsers.length ? 'text-accent' : 'text-muted'}`}>{status}</div>
             </div>
           </button>
-          {conv.type === 'direct' && conv.peer && !e.blocked.has(conv.peer) && <>
+          {conv.type === 'direct' && conv.peer && !self && !conv.request && !e.blocked.has(conv.peer) && <>
             <button className="icon-btn" onClick={() => call(true)} aria-label="Görüntülü arama" disabled={!!calls.call}><IcVideo size={22} /></button>
             <button className="icon-btn" onClick={() => call(false)} aria-label="Sesli arama" disabled={!!calls.call}><IcPhone size={20} /></button>
           </>}
@@ -143,7 +172,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
               <div className="anim-pop absolute right-0 top-11 z-30 w-60 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" role="menu" onClick={() => setHeadMenu(false)}>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcUser size={19} className="text-muted" /> {conv.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px] sm:hidden" onClick={() => setSearch('')}><IcSearch size={19} className="text-muted" /> Ara</button>
-                {conv.peer && <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setSafety(true)}><IcShield size={19} className="text-muted" /> Güvenlik numarası</button>}
+                {conv.peer && !self && <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setSafety(true)}><IcShield size={19} className="text-muted" /> Güvenlik numarası</button>}
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => (e.isMuted(conv) ? void e.setConvFlags(convId, { muted: false }) : setMuteDlg(true))}><IcMute size={19} className="text-muted" /> {e.isMuted(conv) ? 'Bildirimleri aç' : 'Sessize al'}</button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => setInfo(true)}><IcTimer size={19} className="text-muted" /> Kaybolan mesajlar <span className="ml-auto text-xs text-faint">{TIMERS.find(([s]) => s === (conv.timer ?? 0))?.[1]}</span></button>
                 <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.exportChat(convId).then((t) => { const u = URL.createObjectURL(new Blob([t], { type: 'text/plain;charset=utf-8' })); const a = document.createElement('a'); a.href = u; a.download = `Nexora sohbeti - ${title.replace(/[\\/:*?"<>|]/g, '')}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); })}><IcExport size={19} className="text-muted" /> Sohbeti dışa aktar</button>
@@ -185,7 +214,7 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
                   ) : r.k === 'unread' ? (
                     <div className="my-2.5 bg-panel/70 py-1.5 text-center text-[12.5px] font-medium text-accent">{r.n} okunmamış mesaj</div>
                   ) : (
-                    <Bubble m={r.m} mine={r.m.author === e.account.userId} author={e.nameOf(r.m.author)} showAuthor={r.showAuthor} first={r.first} last={r.last} isGroup={conv.type === 'group'}
+                    <Bubble hold={conv.request} selecting={!!sel} selected={sel?.has(r.m.id)} onSelect={toggleSel} m={r.m} mine={r.m.author === e.account.userId} author={e.nameOf(r.m.author)} showAuthor={r.showAuthor} first={r.first} last={r.last} isGroup={conv.type === 'group'}
                       highlight={hl === r.m.id} onMenu={onMenu} onView={setView} onViewOnce={onViewOnce} onJump={setHl} onReply={doReply} onQuickReact={quickReact} onRetry={retry} />
                   )}
                 </div>
@@ -200,12 +229,22 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
           </button>
         )}
       </div>
-      <Composer key={editing?.id ?? 'c'} convId={convId} reply={reply} editing={editing} onDone={() => { setReply(undefined); setEditing(undefined); }} />
+      {conv.request ? <RequestBar convId={convId} onClosed={onClosed} onReport={() => setReport(msgs.find((m) => m.author !== 'system' && m.author !== e.account.userId))} /> : <Composer key={editing?.id ?? 'c'} convId={convId} reply={reply} editing={editing} onDone={() => { setReply(undefined); setEditing(undefined); }} />}
+      {report && <ReportDialog userId={report.author} message={report} onClose={() => setReport(undefined)} />}
+      {delSel && <Modal title={`${picked.length} mesaj silinsin mi?`} onClose={() => setDelSel(false)}>
+        <div className="flex flex-col gap-2">
+          {picked.every((m) => m.author === e.account.userId && !m.deleted && Date.now() - m.ts < 48 * 3600_000) && !self && <button className="btn-danger" onClick={() => { setDelSel(false); setSel(null); void Promise.all(picked.map((m) => e.deleteForEveryone(m))).catch(toastError); }}>Herkesten sil</button>}
+          <button className="btn-danger" onClick={() => { setDelSel(false); setSel(null); void (async () => { for (const m of picked) await e.deleteForMe(m); })().catch(toastError); }}>Benden sil</button>
+          <button className="btn-ghost" onClick={() => setDelSel(false)}>Vazgeç</button>
+        </div>
+      </Modal>}
 
       {menu && <MessageMenu m={menu.m} rect={menu.rect} onClose={() => setMenu(null)}
         onReply={() => { doReply(menu.m); setMenu(null); }}
         onEdit={() => { setEditing(menu.m); setReply(undefined); setMenu(null); }}
-        onForward={() => { setForward(menu.m); setMenu(null); }}
+        onForward={() => { setForward([menu.m]); setMenu(null); }}
+        onSelect={() => { setSel(new Set([menu.m.id])); setMenu(null); }}
+        onReport={menu.m.author !== e.account.userId ? () => { setReport(menu.m); setMenu(null); } : undefined}
         onReact={(em) => act(() => e.react(menu.m, menu.m.reactions?.[e.account.userId] === em ? '' : em))}
         onCopy={() => act(async () => { await navigator.clipboard.writeText(menu.m.text ?? ''); toast('Kopyalandı'); })}
         onDeleteAll={() => act(() => e.deleteForEveryone(menu.m))}
@@ -234,12 +273,31 @@ export function ChatView({ convId, jumpTo, onBack, onOpen, onClosed }: { convId:
       {info && <ConvInfo convId={convId} onClose={() => setInfo(false)} onSafety={() => { setInfo(false); setSafety(true); }} onOpen={onOpen} onDeleted={() => { setInfo(false); onClosed(); }} />}
       {safety && conv.peer && <SafetyNumber userId={conv.peer} onClose={() => setSafety(false)} />}
       {safety && conv.type === 'group' && <Modal title="Güvenlik" onClose={() => setSafety(false)}><p className="text-sm text-muted">Bir üyenin güvenlik numarası değişti. Üyeyle birebir sohbet açarak güvenlik numarasını doğrulayabilirsiniz.</p></Modal>}
-      {forward && <ForwardPicker onClose={() => setForward(undefined)} onPick={(id) => act(async () => { await e.forward(forward, id); setForward(undefined); toast('İletildi'); })} />}
+      {forward && <ForwardPicker onClose={() => setForward(undefined)} onPick={(id) => act(async () => { for (const m of forward) if (!m.deleted) await e.forward(m, id); setForward(undefined); setSel(null); toast('İletildi'); })} />}
     </div>
   );
 }
 
+/** Tanımadığınız birinden gelen istek: kabul edilene kadar karşı taraf iletildi/okundu bilgisi almaz */
+function RequestBar({ convId, onClosed, onReport }: { convId: ConvId; onClosed: () => void; onReport: () => void }) {
+  const e = useEngine();
+  const c = e.convs.get(convId)!, group = c.type === 'group';
+  const drop = async (block: boolean) => { onClosed(); if (block && c.peer) await e.setBlocked(c.peer, true); if (group) await e.updateGroup(convId, { leave: true }); await e.deleteConv(convId); };
+  return (
+    <div className="safe-bottom border-t border-line bg-panel text-center"><div className="px-4 pb-4 pt-4">
+      <p className="text-[14px] leading-relaxed text-muted">{group ? <>Tanımadığınız biri sizi <b className="font-medium text-ink">{e.titleOf(c)}</b> grubuna ekledi.</> : <><b className="font-medium text-ink">{e.titleOf(c)}</b> size mesaj göndermek istiyor.</>} Kabul edene kadar mesajı gördüğünüzü bilmez.</p>
+      <div className="mt-3 flex gap-2">
+        {!group && <button className="btn-danger flex-1 px-2" onClick={() => void drop(true).catch(toastError)}>Engelle</button>}
+        <button className="btn-danger flex-1 px-2" onClick={() => void drop(false).catch(toastError)}>{group ? 'Ayrıl' : 'Sil'}</button>
+        <button className="btn-primary flex-1 px-2" onClick={() => void e.acceptRequest(convId).catch(toastError)}>Kabul et</button>
+      </div>
+      {!group && <button className="mt-2 text-[13px] text-muted hover:text-ink" onClick={onReport}>Bildir</button>}
+    </div></div>
+  );
+}
+
 function ImageViewer({ url, onClose }: { url: string; onClose: () => void }) {
+  useBack(true, onClose);
   useEffect(() => { const k = (ev: KeyboardEvent) => ev.key === 'Escape' && onClose(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
   return (
     <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-black/95" role="dialog" aria-label="Fotoğraf" onClick={onClose}>
@@ -271,7 +329,8 @@ function InChatSearch({ convId, q, setQ, onJump }: { convId: ConvId; q: string; 
   );
 }
 
-function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe, onStar, onPin, onInfo, pinned }: {
+function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, onCopy, onDeleteAll, onDeleteMe, onStar, onPin, onInfo, onSelect, onReport, pinned }: {
+  onSelect: () => void; onReport?: () => void;
   m: Message; rect: DOMRect; onClose: () => void; onReply: () => void; onEdit: () => void; onForward: () => void; onReact: (e: string) => void; onCopy: () => void; onDeleteAll: () => void; onDeleteMe: () => void;
   onStar: () => void; onPin: () => void; onInfo: () => void; pinned: boolean;
 }) {
@@ -281,7 +340,7 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
   const [more, setMore] = useState(false);
   const canEdit = mine && !!m.text && !m.attachments?.length && Date.now() - m.ts < 15 * 60_000 && m.status !== 'failed' && !m.deleted;
   const canDeleteAll = mine && Date.now() - m.ts < 48 * 3600_000 && !m.deleted;
-  const W = 252, H = 430;
+  const W = 252, H = 500;
   const below = rect.bottom + 8 + H < window.innerHeight;
   const top = below ? rect.bottom + 6 : Math.max(8, rect.top - H - 6);
   const left = Math.min(window.innerWidth - W - 8, Math.max(8, mine ? rect.right - W : rect.left));
@@ -306,6 +365,8 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
             {!m.deleted && <button className={item} onClick={onStar}><IcStar size={19} className="text-muted" /> {m.starred ? 'Yıldızı kaldır' : 'Yıldızla'}</button>}
             {!m.deleted && !m.viewOnce && <button className={item} onClick={onPin}><IcPin size={19} className="text-muted" /> {pinned ? 'Sabitlemeyi kaldır' : 'Sabitle'}</button>}
             {mine && !m.deleted && <button className={item} onClick={onInfo}><IcInfo size={19} className="text-muted" /> Bilgi</button>}
+            <button className={item} onClick={onSelect}><IcCheck size={19} className="text-muted" /> Seç</button>
+            {onReport && !m.deleted && <button className={item} onClick={onReport}><IcFlag size={19} className="text-muted" /> Bildir</button>}
             <button className={`${item} text-danger`} onClick={() => setConfirm(true)}><IcTrash size={19} /> Sil</button>
           </>) : (<>
             <p className="px-4 pb-1.5 pt-3 text-[15px]">Mesaj silinsin mi?</p>
@@ -322,8 +383,8 @@ function MessageMenu({ m, rect, onClose, onReply, onEdit, onForward, onReact, on
 function ForwardPicker({ onClose, onPick }: { onClose: () => void; onPick: (id: ConvId) => void }) {
   const e = useEngine();
   const [q, setQ] = useState('');
-  const convs = [...e.convs.values()].filter((c) => !c.left).sort((a, b) => b.lastTs - a.lastTs)
-    .map((c) => ({ c, ct: c.peer ? e.contacts.get(c.peer) : undefined, t: c.type === 'group' ? c.name ?? 'Grup' : e.contacts.get(c.peer!)?.displayName ?? 'Kişi' }))
+  const convs = [...e.convs.values()].filter((c) => !c.left && !c.request && !c.locked).sort((a, b) => b.lastTs - a.lastTs)
+    .map((c) => ({ c, ct: c.peer ? e.contacts.get(c.peer) : undefined, t: e.titleOf(c) }))
     .filter((x) => !q || x.t.toLocaleLowerCase('tr').includes(q.toLocaleLowerCase('tr')));
   return (
     <Modal title="İlet" onClose={onClose}>

@@ -11,6 +11,7 @@ import * as OTPAuth from 'otpauth';
 import type { WebSocket } from 'ws';
 import pg from 'pg';
 import { Db, tx } from './db.js';
+import { allowedEndpoint, createPusher, vapidKeys, webPushSender, type PushSender } from './push.js';
 import { burnPasswordTime, hashPassword, randomToken, safeEqual, sha256, sniffImage, verifyPassword } from './security.js';
 
 export interface Config {
@@ -27,6 +28,8 @@ export interface Config {
   pubsub?: 'memory' | 'postgres';   // tek örnek: memory (veritabanı boştayken uyuyabilir); çok örnek: postgres LISTEN/NOTIFY
   mediaQuotaBytes?: number;
   mediaTtlDays?: number;
+  pushSender?: PushSender;         // testler için
+  androidCertSha256?: string[];    // Android uygulamasının imza parmak izleri (assetlinks.json)
   iceServers?: { urls: string | string[]; username?: string; credential?: string }[];
 }
 
@@ -35,6 +38,7 @@ declare module 'fastify' {
   interface FastifyRequest { auth?: Auth }
 }
 
+const ANDROID_PACKAGE = 'com.selcukyus.nexora';
 const SESSION_DAYS = 30;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -122,7 +126,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const token = req.cookies[cookieName];
     if (token) {
       const th = sha256(token);
-      const { rows } = await db.query('SELECT user_id, device_id, csrf_token, expires_at FROM sessions WHERE token_hash=$1 AND expires_at > now()', [th]);
+      const { rows } = await db.query('SELECT s.user_id, s.device_id, s.csrf_token, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.suspended', [th]);
       if (rows[0]) {
         req.auth = { userId: rows[0].user_id, deviceId: rows[0].device_id, csrf: rows[0].csrf_token, tokenHash: th };
         // Kayan oturum: aktif cihazın oturumu süresi dolmadan uzatılır
@@ -172,13 +176,14 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const body = z.object({
       username: usernameSchema, displayName: z.string().trim().min(1).max(48), password: passwordSchema,
       identityKey: b64(64), device: deviceSchema,
+      acceptTerms: z.literal(true, { error: 'Devam etmek için Kullanım Koşulları\'nı kabul edin' }),
     }).parse(req.body);
     const exists = await db.query('SELECT 1 FROM users WHERE username=$1', [body.username]);
     if (exists.rowCount) return reply.code(409).send({ error: 'username_taken', message: 'Bu kullanıcı adı alınmış' });
     const hash = await hashPassword(body.password);
     const userId = randomUUID();
     const csrf = await tx(db, async (c) => {
-      await c.query('INSERT INTO users (id, username, display_name, password_hash, identity_key) VALUES ($1,$2,$3,$4,$5)', [userId, body.username, body.displayName, hash, body.identityKey]);
+      await c.query('INSERT INTO users (id, username, display_name, password_hash, identity_key, terms_accepted_at) VALUES ($1,$2,$3,$4,$5, now())', [userId, body.username, body.displayName, hash, body.identityKey]);
       await insertDevice(c, userId, 1, body.device);
       return issueSession(reply, c, userId, 1);
     }).catch((e) => { if (e.code === '23505') return null; throw e; });
@@ -189,7 +194,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
   // Adım 1: parola. Başarılıysa kısa ömürlü "bekleyen giriş" belirteci döner.
   app.post('/v1/auth/login', strict, async (req, reply) => {
     const body = z.object({ username: z.string().trim().toLowerCase().max(32), password: z.string().max(256) }).parse(req.body);
-    const { rows } = await db.query('SELECT id, password_hash, totp_enabled, locked_until FROM users WHERE username=$1', [body.username]);
+    const { rows } = await db.query('SELECT id, password_hash, totp_enabled, locked_until, suspended FROM users WHERE username=$1', [body.username]);
     const u = rows[0];
     const fail = () => reply.code(401).send({ error: 'invalid_credentials', message: 'Kullanıcı adı veya parola hatalı' });
     if (!u) { await burnPasswordTime(body.password); return fail(); }
@@ -200,6 +205,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
         failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END WHERE id=$1`, [u.id, MAX_FAILED]);
       return fail();
     }
+    if (u.suspended) return reply.code(403).send({ error: 'suspended', message: 'Bu hesap Kullanım Koşulları ihlali nedeniyle askıya alındı' });
     await db.query('UPDATE users SET failed_logins=0, locked_until=NULL WHERE id=$1', [u.id]);
     const pending = randomToken();
     await db.query(`INSERT INTO pending_logins (token_hash, user_id, totp_ok, expires_at) VALUES ($1,$2,$3, now() + interval '10 minutes')`, [sha256(pending), u.id, !u.totp_enabled]);
@@ -243,11 +249,12 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
 
   app.get('/v1/auth/session', authed, async (req) => {
     const { rows } = await db.query('SELECT * FROM users WHERE id=$1', [req.auth!.userId]);
-    return { userId: req.auth!.userId, deviceId: req.auth!.deviceId, csrf: req.auth!.csrf, user: { ...publicUser(rows[0]), totpEnabled: rows[0].totp_enabled, lastSeenVisibility: rows[0].last_seen_visibility } };
+    return { userId: req.auth!.userId, deviceId: req.auth!.deviceId, csrf: req.auth!.csrf, user: { ...publicUser(rows[0]), totpEnabled: rows[0].totp_enabled, lastSeenVisibility: rows[0].last_seen_visibility, termsAccepted: !!rows[0].terms_accepted_at } };
   });
 
   app.post('/v1/auth/logout', authed, async (req, reply) => {
     await db.query('DELETE FROM sessions WHERE token_hash=$1', [req.auth!.tokenHash]);
+    await db.query('DELETE FROM push_subs WHERE user_id=$1 AND device_id=$2', [req.auth!.userId, req.auth!.deviceId]);
     reply.clearCookie(cookieName, { path: '/' });
     return { ok: true };
   });
@@ -349,6 +356,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
   // ================= MESAJLAR (yalnızca şifreli zarflar) =================
   const sendSchema = z.object({
     online: z.boolean().optional(),
+    push: z.enum(['msg', 'call']).optional(),   // uygulama kapalıysa uyandırma ipucu (içerik taşımaz)
     messages: z.array(z.object({ deviceId: z.number().int().min(1), registrationId: z.number().int(), type: z.union([z.literal(1), z.literal(3)]), body: b64(300_000) })).min(0).max(8),
   });
   app.put('/v1/messages/:userId', { ...authed, config: { rateLimit: { max: 300, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -379,7 +387,7 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     const vals: unknown[] = []; const ph: string[] = [];
     body.messages.forEach((m, i) => { const b = i * 6; vals.push(to, m.deviceId, me.userId, me.deviceId, m.type, m.body); ph.push(`($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5},$${b + 6})`); });
     const ins = await db.query(`INSERT INTO envelopes (recipient_id, recipient_dev, sender_id, sender_dev, type, body) VALUES ${ph.join(',')} RETURNING id, recipient_dev, extract(epoch from server_ts)*1000 AS ts`, vals);
-    for (const r of ins.rows) hub.notifyQueued(to, r.recipient_dev);
+    for (const r of ins.rows) { hub.notifyQueued(to, r.recipient_dev); if (body.push) pusher.queued(to, r.recipient_dev, Number(r.id), body.push); }
     return { ok: true, serverTs: Number(ins.rows[0].ts) };
   });
 
@@ -501,8 +509,37 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     return { ok: true };
   });
   app.post('/v1/reports', { ...authed, ...strict }, async (req) => {
-    const body = z.object({ userId: uuidSchema, reason: z.enum(['spam', 'abuse', 'impersonation', 'other']) }).parse(req.body);
-    await db.query('INSERT INTO reports (reporter_id, reported_id, reason) VALUES ($1,$2,$3)', [req.auth!.userId, body.userId, body.reason]);
+    // message: yalnızca bildiren kişi açıkça seçerse gönderilir (E2EE nedeniyle sunucu içeriği başka türlü göremez)
+    const body = z.object({
+      userId: uuidSchema, reason: z.enum(['spam', 'abuse', 'sexual', 'child_safety', 'impersonation', 'illegal', 'other']),
+      message: z.string().trim().max(4000).optional(), note: z.string().trim().max(1000).optional(),
+    }).parse(req.body);
+    await db.query('INSERT INTO reports (reporter_id, reported_id, reason, message, note) VALUES ($1,$2,$3,$4,$5)', [req.auth!.userId, body.userId, body.reason, body.message || null, body.note || null])
+      .catch(() => { throw Object.assign(new Error('Kullanıcı bulunamadı'), { statusCode: 404 }); });
+    req.log.warn({ reason: body.reason }, 'yeni kullanıcı bildirimi');
+    return { ok: true };
+  });
+  app.post('/v1/me/accept-terms', authed, async (req) => {
+    await db.query('UPDATE users SET terms_accepted_at = COALESCE(terms_accepted_at, now()) WHERE id=$1', [req.auth!.userId]);
+    return { ok: true };
+  });
+
+  // ================= PUSH BİLDİRİMLERİ =================
+  const vapid = await vapidKeys(db);
+  const pusher = createPusher(db, cfg.pushSender ?? webPushSender(cfg.origin.startsWith('https') ? cfg.origin : 'https://example.org', vapid), (u, d) => hub.connected(u, d));
+  app.addHook('onClose', async () => pusher.close());
+  app.get('/v1/push/key', authed, async () => ({ publicKey: vapid.publicKey }));
+  app.put('/v1/push', authed, async (req, reply) => {
+    const b = z.object({ endpoint: z.string().max(1000), p256dh: b64(200), auth: b64(100) }).parse(req.body);
+    if (!allowedEndpoint(b.endpoint)) return reply.code(400).send({ error: 'bad_endpoint', message: 'Desteklenmeyen bildirim servisi' });
+    // Aynı tarayıcı aboneliği yalnızca son hesaba/cihaza bağlı kalır
+    await db.query('DELETE FROM push_subs WHERE endpoint=$1', [b.endpoint]);
+    await db.query(`INSERT INTO push_subs (user_id, device_id, endpoint, p256dh, auth) VALUES ($1,$2,$3,$4,$5)
+      ON CONFLICT (user_id, device_id) DO UPDATE SET endpoint=$3, p256dh=$4, auth=$5, created_at=now()`, [req.auth!.userId, req.auth!.deviceId, b.endpoint, b.p256dh, b.auth]);
+    return { ok: true };
+  });
+  app.delete('/v1/push', authed, async (req) => {
+    await db.query('DELETE FROM push_subs WHERE user_id=$1 AND device_id=$2', [req.auth!.userId, req.auth!.deviceId]);
     return { ok: true };
   });
 
@@ -519,12 +556,20 @@ export async function buildApp(cfg: Config, db: Db): Promise<FastifyInstance> {
     hub.attach(socket, req.auth.userId, req.auth.deviceId);
   });
 
+  // ---- Android uygulaması ile site arasındaki güven bağı (Digital Asset Links) ----
+  app.get('/.well-known/assetlinks.json', async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=300').type('application/json');
+    return JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: ANDROID_PACKAGE, sha256_cert_fingerprints: cfg.androidCertSha256 ?? [] } }]);
+  });
+
   // ---- Tek origin: derlenmiş istemciyi sun ----
   if (cfg.webDist && existsSync(cfg.webDist)) {
     await app.register(fastifyStatic, { root: cfg.webDist, wildcard: true, preCompressed: true, setHeaders: (res, path) => {
       if (/\/assets\//.test(path)) res.header('cache-control', 'public, max-age=31536000, immutable');
       else res.header('cache-control', 'no-cache');
     } });
+    for (const p of ['gizlilik', 'kosullar', 'cocuk-guvenligi', 'hesap-silme']) app.get(`/${p}`, (_r, reply) => reply.header('cache-control', 'no-cache').sendFile(`yasal/${p}.html`));
+    app.get('/u/:name', (_r, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html')); // profil bağlantısı (kullanıcı adında nokta olabilir)
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/v1/') || req.method !== 'GET' || /\.[a-z0-9]+(\?|$)/i.test(req.url)) return reply.code(404).send({ error: 'not_found', message: 'Bulunamadı' });
       return reply.header('cache-control', 'no-cache').sendFile('index.html');
@@ -667,6 +712,7 @@ function createHub(db: Db, app: FastifyInstance, mode: 'memory' | 'postgres') {
       });
       void flush(u, d);
     },
+    connected(u: string, d: number) { return !!sockets.get(key(u, d))?.size; },
     notifyQueued(u: string, d: number) { notify('nx_env', { u, d }); },
     publish(u: string, d: number, e: PushEnvelope) { notify('nx_online', { u, d, e }); },
     kickDevice(u: string, d: number) { notify('nx_kick', { u, d }); },

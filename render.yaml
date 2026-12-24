@@ -22,3 +22,5 @@ services:
         value: memory
       - key: MEDIA_QUOTA_MB
         value: "50"
+      - key: ANDROID_CERT_SHA256
+        sync: false          # Play App Signing SHA-256 parmak izi (Play'e yükledikten sonra)

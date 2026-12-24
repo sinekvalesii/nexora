@@ -18,14 +18,22 @@ export async function requestNotifications() {
   return Notification.requestPermission();
 }
 
+/** Android'de `new Notification()` çalışmaz; bildirimler service worker üzerinden gösterilir */
+export async function showNotification(title: string, o: NotificationOptions & { renotify?: boolean; vibrate?: number[] }, onClick?: () => void) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { icon: '/icon-192.png', badge: '/badge-96.png', lang: 'tr', ...o };
+  const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+  if (reg?.active) { await reg.showNotification(title, opts).catch(() => {}); return; }
+  try { const n = new Notification(title, opts); n.onclick = () => { window.focus(); onClick?.(); n.close(); }; } catch { /* desteklenmiyor */ }
+}
+
 export function notify(e: Engine, n: NotifyEvent, open: () => void) {
   const s = e.settings;
   if (!s.notifications) return;
   const visible = !document.hidden && document.hasFocus();
   if (visible && e.activeConv === n.convId) return;
-  if (s.sound) beep();
-  if (visible || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (s.sound && !n.silent) beep();
+  if (visible) return;
   // Önizleme kapalıysa bildirim içeriği gösterilmez (kilit ekranında sızıntı olmaz)
-  const nt = new Notification(s.notificationPreview ? n.title : 'Nexora', { body: s.notificationPreview ? n.body : 'Yeni mesaj', tag: n.convId, icon: '/icon-192.png' });
-  nt.onclick = () => { window.focus(); open(); nt.close(); };
+  void showNotification(s.notificationPreview ? n.title : 'Nexora', { body: s.notificationPreview ? n.body : 'Yeni mesaj', tag: s.notificationPreview ? n.convId : 'nx-msg', renotify: !n.silent, silent: !!n.silent, data: { convId: n.convId } }, open);
 }

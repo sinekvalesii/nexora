@@ -39,7 +39,9 @@ Sunucu **görür (meta veri):**
 - Şifreli zarfların yaklaşık boyutu (160 bayt dolgu ile yuvarlanır) ve medya boyutları.
 - Kullanıcı adı, görünen ad, "hakkında" metni ve profil fotoğrafı (kullanıcı adını bilen herkese açık profil bilgisidir; şifrelenmez).
 - IP adresleri (istek günlüğünde), cihaz adları, son etkinlik zamanı, son görülme (gizlilik ayarı kapalı değilse).
-- Engelleme ve bildirim kayıtları (bildirimde mesaj içeriği gönderilmez).
+- Engelleme ve bildirim kayıtları. Bildirilen mesajın metni yalnızca bildiren kişi açıkça eklerse gönderilir ve o zaman sunucuda okunabilir.
+- Zarfın türü hakkında bir ipucu: kapalı uygulamayı uyandırmak için "mesaj" veya "arama" işareti. Okundu bilgisi, tepki, durum gibi içerikler işaretsizdir. Sessiz gönderilen mesaj da işaretsizdir.
+- Bildirim açıksa cihazın push aboneliği adresi.
 
 ## Uygulanan korumalar
 
@@ -59,12 +61,14 @@ Sunucu **görür (meta veri):**
 1. **Web uygulaması güven sorunu:** Tarayıcı tabanlı her E2EE uygulamasında olduğu gibi, kodu sunan sunucu ele geçirilirse kullanıcılara kötü amaçlı JavaScript gönderebilir. Azaltma: kendi sunucunuzda barındırın, PWA olarak kurun, sürüm etiketli kaynak kodunu inceleyin.
 2. **Sealed sender yok:** Gönderen–alıcı ilişkisi sunucuda görünür.
 3. **Gruplar:** İstemci tarafı ikili (pairwise) yayılım kullanılır (Signal'in eski grup modeli gibi). Sender Keys ve sunucu tarafı grup kimlik bilgileri (zkgroup) yoktur; grup yöneticiliği istemcilerde doğrulanır.
-4. **Geçmiş aktarımı yok:** Yeni bağlanan cihaz eski mesajları almaz (yalnızca sohbet listesi senkronize edilir). Şifreli yedek ile elle aktarılabilir.
-5. **Arka plan bildirimi yok:** Ücretsiz altyapıda üçüncü taraf push servisi kullanılmadığı için bildirimler yalnızca sekme açıkken çalışır.
+4. **Geçmiş aktarımı:** Yeni bağlanan cihaza en yeni mesajlar (yaklaşık 60 MB metin) aktarılır. Parçalar rastgele AES-256-GCM anahtarıyla şifrelenir, anahtar Signal kanalından gider, sunucudaki kopya en fazla 1 gün durur. Kimliği sıfırlayarak giriş yapan cihaz geçmiş alamaz.
+5. **Arka plan bildirimi:** Google/Mozilla/Apple/Microsoft push servisi, cihazınıza ne zaman bildirim geldiğini görür; gönderen ve içerik verilmez. Uygulama kapalıyken sessize alınmış sohbet ayırt edilemediğinden "Yeni mesaj" bildirimi yine gelir.
 6. **Ekran görüntüsü engeli:** Tarayıcılar buna izin vermez; yalnızca "gizlilik perdesi" (odak kaybında bulanıklaştırma) sunulur.
 7. **TOTP gizli anahtarı** sunucu veritabanında düz saklanır (sunucu zaten parola doğrulayıcısıdır; ayrı bir anahtar kasası ücretsiz katmanda yoktur).
 8. **İletildi bilgisi** her zaman gönderilir; okundu bilgisi kapatılabilir.
-9. **Bağımsız denetim yapılmamıştır.** Üretim kullanımı öncesinde profesyonel kriptografi ve uygulama güvenliği denetimi önerilir.
+9. **Bu cihazda açık kal** (varsayılan kapalı): kasa anahtarı dışa aktarılamayan bir `CryptoKey` olarak tarayıcı deposunda tutulur. Cihazın kilidini açabilen veya tarayıcı profiline erişen biri mesajları okuyabilir. Elle kilitlemek anahtarı siler.
+10. **Kilitli sohbetler** arayüz korumasıdır; ayrı bir anahtarla şifrelenmez, ana kasanın anahtarını paylaşır.
+11. **Bağımsız denetim yapılmamıştır.** Üretim kullanımı öncesinde profesyonel kriptografi ve uygulama güvenliği denetimi önerilir.
 
 ## Açık bildirimi
 

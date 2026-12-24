@@ -1,3 +1,4 @@
+import { useBack } from '../back';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEngine } from '../useEngine';
 import type { Status } from '../../core/types';
@@ -96,6 +97,7 @@ function Audience() {
 }
 
 function TextComposer({ onClose }: { onClose: () => void }) {
+  useBack(true, onClose);
   const e = useEngine();
   const [text, setText] = useState(''); const [bg, setBg] = useState(() => Math.floor(Math.random() * STATUS_BG.length)); const [busy, setBusy] = useState(false);
   const send = async () => {
@@ -126,6 +128,7 @@ function TextComposer({ onClose }: { onClose: () => void }) {
 }
 
 function MediaComposer({ file, onClose }: { file: File; onClose: () => void }) {
+  useBack(true, onClose);
   const e = useEngine();
   const [caption, setCaption] = useState(''); const [busy, setBusy] = useState(false);
   const url = useMemo(() => URL.createObjectURL(file), [file]);
@@ -161,6 +164,7 @@ function MediaComposer({ file, onClose }: { file: File; onClose: () => void }) {
 const STEP_MS = 6000;
 
 export function StatusViewer({ start, order, onClose }: { start: { author: string; index: number }; order: string[]; onClose: () => void }) {
+  useBack(true, onClose);
   const e = useEngine();
   const [author, setAuthor] = useState(start.author);
   const [idx, setIdx] = useState(start.index);

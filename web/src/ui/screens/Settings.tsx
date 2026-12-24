@@ -8,24 +8,33 @@ import { IcBack, IcBell, IcDevices, IcDownload, IcEye, IcKey, IcLock, IcLogout, 
 import { approveLink } from '../../core/account';
 import { createBackup, readBackup } from '../../crypto/backup';
 import { requestNotifications } from '../notify';
+import { pushSupported, syncPush } from '../push';
+import { useBack } from '../back';
+import { bytes } from '../format';
+import { WALLPAPERS, type Wallpaper } from '../../core/types';
+import { IcImage, IcFile } from '../components/icons';
 import { toast, toastError } from '../toast';
 
-type Sec = 'menu' | 'profile' | 'privacy' | 'security' | 'devices' | 'notifications' | 'backup';
+type Sec = 'menu' | 'profile' | 'privacy' | 'security' | 'devices' | 'notifications' | 'backup' | 'chats' | 'storage' | 'about';
 
 export default function Settings({ onClose, onLogout, onLock }: { onClose: () => void; onLogout: () => Promise<void>; onLock: () => void }) {
   const e = useEngine();
   const [sec, setSec] = useState<Sec>('menu');
+  useBack(true, onClose); useBack(sec !== 'menu', () => setSec('menu'));
   const [me, setMe] = useState<any>();
   const reload = useCallback(() => e.api.get('/v1/auth/session').then((s) => setMe(s.user)).catch(toastError), [e]);
   useEffect(() => { void reload(); }, [reload]);
-  const titles: Record<Sec, string> = { menu: 'Ayarlar', profile: 'Profil', privacy: 'Gizlilik', security: 'Güvenlik merkezi', devices: 'Bağlı cihazlar', notifications: 'Bildirimler', backup: 'Şifreli yedekleme' };
+  const titles: Record<Sec, string> = { menu: 'Ayarlar', profile: 'Profil', privacy: 'Gizlilik', security: 'Güvenlik merkezi', devices: 'Bağlı cihazlar', notifications: 'Bildirimler', backup: 'Şifreli yedekleme', chats: 'Sohbetler', storage: 'Depolama', about: 'Yardım ve hakkında' };
   const items: [Sec, string, string, typeof IcUser][] = [
     ['profile', 'Profil', 'Ad, hakkında, profil fotoğrafı', IcUser],
     ['privacy', 'Gizlilik', 'Son görülme, okundu bilgisi, engellenenler', IcEye],
     ['security', 'Güvenlik merkezi', 'İki aşamalı doğrulama, parola, otomatik kilit', IcShield],
     ['devices', 'Bağlı cihazlar', 'QR ile cihaz bağla, cihazları yönet', IcDevices],
     ['notifications', 'Bildirimler', 'Bildirim, önizleme, ses', IcBell],
+    ['chats', 'Sohbetler', 'Duvar kâğıdı, yazı boyutu, durum', IcImage],
+    ['storage', 'Depolama', 'Yer kaplayan medyayı bulun ve silin', IcFile],
     ['backup', 'Şifreli yedekleme', 'Yedeği dışa aktar veya geri yükle', IcDownload],
+    ['about', 'Yardım ve hakkında', 'Koşullar, gizlilik, güvenlik standartları', IcUser],
   ];
   return (
     <div className="fixed inset-0 z-40 flex justify-start bg-black/50" onMouseDown={(x) => { if (x.target === x.currentTarget) onClose(); }}>
@@ -57,6 +66,9 @@ export default function Settings({ onClose, onLogout, onLock }: { onClose: () =>
           {sec === 'devices' && <Devices />}
           {sec === 'notifications' && <Notifications />}
           {sec === 'backup' && <Backup />}
+          {sec === 'chats' && <Chats />}
+          {sec === 'storage' && <StorageSec />}
+          {sec === 'about' && <About />}
         </div>
       </div>
     </div>
@@ -114,6 +126,7 @@ function Profile({ me, reload }: { me: any; reload: () => Promise<void> }) {
           <p className="text-center text-xs text-muted">Profil adı, hakkında ve fotoğraf, sizi kullanıcı adınızla bulan kişilerce görülebilir.</p>
         </div>
       </Section>
+      <ShareLink />
       <Section>
         <label className="label" htmlFor="p-n">Ad</label>
         <input id="p-n" className="input mb-4" maxLength={48} required value={f.displayName} onChange={(x) => setF({ ...f, displayName: x.target.value })} />
@@ -124,6 +137,73 @@ function Profile({ me, reload }: { me: any; reload: () => Promise<void> }) {
       </Section>
     </form>
   );
+}
+
+function ShareLink() {
+  const e = useEngine();
+  const url = `${location.origin}/u/${e.account.username}`;
+  const [qr, setQr] = useState('');
+  const share = async () => { try { if (navigator.share) await navigator.share({ title: 'Nexora', text: 'Nexora\'da bana yaz:', url }); else { await navigator.clipboard.writeText(url); toast('Bağlantı kopyalandı'); } } catch (x: any) { if (x?.name !== 'AbortError') toastError(x); } };
+  return (
+    <Section title="Profil bağlantım">
+      <p className="break-all text-[14.5px]">{url}</p>
+      <div className="mt-3 flex gap-2"><button type="button" className="btn-primary flex-1" onClick={() => void share()}>Paylaş</button>
+        <button type="button" className="btn-ghost flex-1 border border-line" onClick={() => void (qr ? setQr('') : import('qrcode').then(({ default: Q }) => Q.toDataURL(url, { margin: 1, width: 220 })).then(setQr))}>{qr ? 'QR gizle' : 'QR göster'}</button></div>
+      {qr && <div className="mt-3 flex justify-center rounded-xl bg-white p-3"><img src={qr} alt="Profil QR kodu" width={220} height={220} /></div>}
+    </Section>
+  );
+}
+
+const WP_NAMES: Record<Wallpaper, string> = { pattern: 'Desen', plain: 'Düz', forest: 'Orman', ocean: 'Okyanus', dusk: 'Alacakaranlık', ember: 'Köz' };
+function Chats() {
+  const e = useEngine(); const s = e.settings;
+  return (<>
+    <Section title="Yazı boyutu">
+      <input type="range" min={13} max={22} step={1} value={s.textSize} onChange={(x) => void e.updateSettings({ textSize: Number(x.target.value) })} className="w-full accent-[#22C55E]" aria-label="Mesaj yazı boyutu" />
+      <div className="chat-bg mt-3 rounded-xl p-3"><span className="msg-text inline-block rounded-[10px] bg-card px-3 py-1.5">Mesajlarınız böyle görünecek.</span></div>
+    </Section>
+    <Section title="Duvar kâğıdı">
+      <div className="grid grid-cols-3 gap-2">{WALLPAPERS.map((w) => <button key={w} data-wp={w} className={`chat-bg focus-ring flex h-24 w-full items-end justify-center rounded-xl border-2 pb-2 text-[13px] ${s.wallpaper === w ? 'border-accent' : 'border-transparent'}`} aria-pressed={s.wallpaper === w} onClick={() => void e.updateSettings({ wallpaper: w })}>{WP_NAMES[w]}</button>)}</div>
+    </Section>
+    <Section>
+      <Toggle label="Enter ile gönder" hint="Yalnızca fiziksel klavyede." checked={s.enterToSend} onChange={(v) => void e.updateSettings({ enterToSend: v })} />
+      <Toggle label="Durum bölümünü gizle" hint="Başkalarının durumları alınmaz ve sekme görünmez." checked={s.hideStatus} onChange={(v) => void e.updateSettings({ hideStatus: v })} />
+    </Section>
+    <Section title="Mesaj biçimlendirme"><p className="text-[14px] leading-7 text-muted">*kalın* · _italik_ · ~üstü çizili~<br />`kod` · ```kod bloğu``` · ||gizli metin||</p></Section>
+  </>);
+}
+
+function StorageSec() {
+  const e = useEngine();
+  const [u, setU] = useState<Awaited<ReturnType<typeof e.storageUsage>>>(); const [open, setOpen] = useState<string>(); const [ids, setIds] = useState<Set<string>>(new Set());
+  const load = useCallback(() => e.storageUsage().then(setU).catch(toastError), [e]);
+  useEffect(() => { void load(); }, [load]);
+  if (!u) return <Section><p className="text-sm text-muted">Hesaplanıyor…</p></Section>;
+  const drop = async (l: string[]) => { await e.dropMedia(l); setIds(new Set()); await load(); toast('Medya bu cihazdan silindi'); };
+  return (<>
+    <Section>
+      <p className="text-[26px] font-semibold tabular">{bytes(u.media + u.text)}</p>
+      <p className="text-[13px] text-muted">Medya {bytes(u.media)} · Mesajlar {bytes(u.text)}</p>
+      <p className="mt-3 text-xs leading-relaxed text-muted">Sildiğiniz medya yalnızca bu cihazdan kalkar. Şifreli kopyası sunucuda en fazla 30 gün durur; sonrasında yeniden indirilemez.</p>
+    </Section>
+    {!u.byConv.length && <Section><p className="text-sm text-muted">Bu cihazda saklanan medya yok.</p></Section>}
+    {u.byConv.map((g) => (
+      <div key={g.conv.id} className="border-b border-line">
+        <button className="row-btn" onClick={() => { setOpen(open === g.conv.id ? undefined : g.conv.id); setIds(new Set()); }} aria-expanded={open === g.conv.id}><span className="min-w-0 flex-1 truncate text-[15px]">{g.conv.locked ? 'Kilitli sohbet' : e.titleOf(g.conv)}</span><span className="text-[13px] text-muted tabular">{bytes(g.bytes)}</span></button>
+        {open === g.conv.id && !g.conv.locked && <div className="pb-3">
+          {g.items.slice(0, 100).map(({ m, a, bytes: b }) => <label key={a.mediaId} className="flex cursor-pointer items-center gap-3 px-5 py-1.5 text-[14px]"><input type="checkbox" className="h-[18px] w-[18px] accent-[#22C55E]" checked={ids.has(a.mediaId)} onChange={(x) => { const n = new Set(ids); if (x.target.checked) n.add(a.mediaId); else n.delete(a.mediaId); setIds(n); }} /><span className="min-w-0 flex-1 truncate">{a.name || a.kind}</span><span className="text-xs text-faint tabular">{new Date(m.ts).toLocaleDateString('tr-TR')} · {bytes(b)}</span></label>)}
+          <div className="mt-2 flex gap-2 px-5"><button className="btn-danger flex-1" onClick={() => void drop(ids.size ? [...ids] : g.items.map((i) => i.a.mediaId))}>{ids.size ? `${ids.size} öğeyi sil` : 'Tümünü sil'}</button></div>
+        </div>}
+      </div>
+    ))}
+  </>);
+}
+
+function About() {
+  return (<div>
+    {[['/kosullar', 'Kullanım Koşulları'], ['/gizlilik', 'Gizlilik Politikası'], ['/cocuk-guvenligi', 'Güvenlik ve çocuk güvenliği standartları'], ['/hesap-silme', 'Hesap ve veri silme'], ['https://github.com/sinekvalesii/nexora', 'Kaynak kod'], ['https://github.com/sinekvalesii/nexora/issues', 'Sorun bildir']].map(([h, l]) => <a key={h} href={h} target="_blank" rel="noopener noreferrer" className="row-btn text-[15px]">{l}</a>)}
+    <p className="px-5 py-5 text-center text-xs text-muted">selcukyus</p>
+  </div>);
 }
 
 function Privacy({ me, reload }: { me: any; reload: () => Promise<void> }) {
@@ -137,6 +217,9 @@ function Privacy({ me, reload }: { me: any; reload: () => Promise<void> }) {
           onChange={(v) => void e.api.patch('/v1/me', { lastSeenVisibility: v ? 'everyone' : 'nobody' }).then(reload).catch(toastError)} />
         <Toggle label="Okundu bilgisi" hint="Kapalıysa okundu bilgisi göndermezsiniz." checked={s.readReceipts} onChange={(v) => void e.updateSettings({ readReceipts: v })} />
         <Toggle label="Yazıyor göstergesi" checked={s.typingIndicators} onChange={(v) => void e.updateSettings({ typingIndicators: v })} />
+      </Section>
+      <Section title="Mesaj istekleri">
+        <Toggle label="Tanımadıklarım önce istek göndersin" hint="Kabul edene kadar bildirimde ad görünmez, okundu bilgisi gitmez, arama çalmaz ve sizi ekledikleri gruplar bekletilir." checked={s.messageRequests} onChange={(v) => void e.updateSettings({ messageRequests: v })} />
       </Section>
       <StatusPrivacySection />
       <Section title="Kaybolan mesajlar">
@@ -220,13 +303,16 @@ function Security({ me, reload, onLogout }: { me: any; reload: () => Promise<voi
         {verified.length > 0 && <div className="mt-4"><p className="label">Kişi doğrulamaları</p>
           {verified.map((x) => <div key={x.id} className="flex justify-between py-1.5 text-sm"><span>{e.nameOf(x.id)}</span><span className={x.v ? 'text-accent' : 'text-muted'}>{x.v ? 'Doğrulandı ✓' : 'Doğrulanmadı'}</span></div>)}</div>}
       </Section>
-      <Section title="Otomatik kilit">
+      <Section title="Kilit">
+        <Toggle label="Bu cihazda açık kal" hint="Uygulama parola sormadan açılır. Şifreleme anahtarı bu tarayıcıda dışa aktarılamaz biçimde saklanır; telefonunuzun kilidini açabilen biri mesajlarınızı görebilir." checked={e.settings.stayUnlocked} onChange={(v) => void e.setStayUnlocked(v).catch(toastError)} />
+      </Section>
+      {!e.settings.stayUnlocked && <Section title="Otomatik kilit">
         <label className="flex items-center justify-between gap-3 text-sm">Hareketsizlikten sonra kilitle
           <select className="input w-auto py-1.5" value={e.settings.autoLockMinutes} onChange={(x) => void e.updateSettings({ autoLockMinutes: Number(x.target.value) })}>
             {[[1, '1 dakika'], [5, '5 dakika'], [15, '15 dakika'], [60, '1 saat'], [0, 'Asla']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select></label>
         <p className="mt-2 text-xs text-muted">Kilitlendiğinde şifreleme anahtarı bellekten silinir.</p>
-      </Section>
+      </Section>}
       <Section title="İki aşamalı doğrulama">
         {me?.totpEnabled ? (
           <div className="space-y-3"><p className="text-sm text-accent">Etkin ✓ — yeni cihazdan parola ile girişte kod istenir.</p>
@@ -300,13 +386,12 @@ function Notifications() {
   const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
   return (
     <Section>
-      {perm !== 'granted' && perm !== 'unsupported' && <button className="btn-primary mb-3 w-full" onClick={() => void requestNotifications().then((p) => setPerm(p as any))}>Tarayıcı bildirimlerine izin ver</button>}
-      {perm === 'denied' && <p className="mb-3 text-xs text-warn">Bildirim izni tarayıcı ayarlarından reddedilmiş.</p>}
-      <Toggle label="Bildirimler" checked={s.notifications} onChange={(v) => void e.updateSettings({ notifications: v })} />
-      <Toggle label="Mesaj önizlemesi" hint="Kapalıyken bildirimde gönderen ve içerik yerine yalnızca 'Yeni mesaj' gösterilir." checked={s.notificationPreview} onChange={(v) => void e.updateSettings({ notificationPreview: v })} />
+      {perm !== 'granted' && perm !== 'unsupported' && <button className="btn-primary mb-3 w-full" onClick={() => void requestNotifications().then((p) => { setPerm(p as any); return syncPush(e); }).catch(toastError)}>Bildirimlere izin ver</button>}
+      {perm === 'denied' && <p className="mb-3 text-xs text-warn">Bildirim izni reddedilmiş. Telefonunuzun veya tarayıcınızın ayarlarından açabilirsiniz.</p>}
+      <Toggle label="Bildirimler" checked={s.notifications} onChange={(v) => void e.updateSettings({ notifications: v }).then(() => syncPush(e)).catch(toastError)} />
+      <Toggle label="Mesaj önizlemesi" hint="Uygulama açıkken gelen bildirimlerde gönderen ve içerik gösterilir. Kapalıyken yalnızca 'Yeni mesaj' yazar." checked={s.notificationPreview} onChange={(v) => void e.updateSettings({ notificationPreview: v })} />
       <Toggle label="Ses" checked={s.sound} onChange={(v) => void e.updateSettings({ sound: v })} />
-      <Toggle label="Enter ile gönder" checked={s.enterToSend} onChange={(v) => void e.updateSettings({ enterToSend: v })} />
-      <p className="mt-2 text-xs text-muted">Bildirimler sekme açıkken çalışır. Ücretsiz altyapıda sunucu tarafı push servisi kullanılmaz; böylece hiçbir üçüncü tarafa meta veri gönderilmez.</p>
+      <p className="mt-2 text-xs leading-relaxed text-muted">{pushSupported() ? 'Uygulama kapalıyken bildirimler Google, Mozilla veya Apple\'ın bildirim servisiyle gelir. Bu servise mesaj içeriği ve gönderen iletilmez; bu yüzden sessize aldığınız sohbetler de kapalıyken "Yeni mesaj" bildirimi verebilir.' : 'Bu tarayıcı kapalıyken bildirimi desteklemiyor. iPhone\'da önce Paylaş → Ana Ekrana Ekle ile yükleyin.'}</p>
     </Section>
   );
 }

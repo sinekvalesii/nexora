@@ -8,7 +8,7 @@ async function user(name, opts) {
   p.on('pageerror', (e) => errors.push(`[${name}] ${e.message}`)); await p.goto(BASE); return p;
 }
 const sfx = Date.now().toString(36).slice(-5);
-async function register(p, u, d) { await p.fill('#r-u', u); await p.fill('#r-d', d); await p.fill('#r-p', 'guclu-parola-123'); await p.fill('#r-c', 'guclu-parola-123'); await p.click('button:has-text("Hesap oluştur")'); await p.waitForSelector('text=Sohbetler', { timeout: 30000 }); }
+async function register(p, u, d) { await p.fill('#r-u', u); await p.fill('#r-d', d); await p.fill('#r-p', 'guclu-parola-123'); await p.fill('#r-c', 'guclu-parola-123'); await p.check('[aria-label^=\"Kullanım Koşulları\"]'); await p.click('button:has-text("Hesap oluştur")'); await p.waitForSelector('text=Sohbetler', { timeout: 30000 }); }
 const A = await user('a', { viewport: { width: 1280, height: 800 } });
 const B = await user('b', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 const C = await user('c', { viewport: { width: 1280, height: 800 } });
@@ -17,7 +17,7 @@ for (const [p, peer] of [[A, `bora_${sfx}`], [C, `bora_${sfx}`], [A, `cem_${sfx}
   await p.click('button[aria-label="Yeni sohbet"]:visible'); await p.fill('#nc-u', peer); await p.click('[role=dialog] button:text-is("Başlat")');
   await p.fill('textarea[aria-label="Mesaj"]', `merhaba ${peer.split('_')[0]}`); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
 }
-await B.waitForSelector('text=Ali Veli'); await B.waitForSelector('text=Cem Ak');
+for (const n of ['Ali Veli', 'Cem Ak']) { await B.click('button:has-text("Mesaj istekleri")', { timeout: 15000 }); await B.click(`text=${n}`); await B.click('button:text-is("Kabul et")'); await B.waitForSelector('textarea[aria-label="Mesaj"]'); await B.click('button[aria-label="Geri"]:visible'); await B.waitForSelector(`aside >> text=${n}`); }
 
 // Masaüstü: sağ tık menüsü → sabitle, sessize al (süre), arşivle + geri al
 await A.click('aside >> text=Cem Ak', { button: 'right' });

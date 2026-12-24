@@ -16,57 +16,83 @@ import { Toaster } from '../toast';
 import { Ticks } from '../components/Ticks';
 import { ConvMenu, DeleteDialog, MuteDialog, useConvActions } from '../components/ConvActions';
 import { StarredList } from '../components/Starred';
+import { FolderDialog } from '../components/Folders';
+import { PasscodeDialog } from '../components/PasscodeDialog';
+import { useBack } from '../back';
+import { showNotification } from '../notify';
+import { clearNotifications, pushSupported, syncPush } from '../push';
+import { toast, toastError } from '../toast';
+import { IcPlus, IcShield } from '../components/icons';
 
 const Settings = lazy(() => import('./Settings'));
 const isNarrow = () => window.matchMedia('(max-width: 767px)').matches;
 
-type Filter = 'all' | 'unread' | 'groups';
+type Filter = string; // 'all' | 'unread' | 'groups' | 'f:<klasör>'
 
 export default function Main({ onLock, onLogout }: { onLock: () => void; onLogout: () => Promise<void> }) {
   const e = useEngine();
   const [active, setActive] = useState<ConvId | null>(null);
   const [panel, setPanel] = useState<null | 'settings' | 'new' | 'group'>(null);
-  const [view, setView] = useState<'chats' | 'status' | 'archived' | 'starred'>('chats');
+  const [view, setView] = useState<'chats' | 'status' | 'archived' | 'starred' | 'requests' | 'locked'>('chats');
+  const [ask, setAsk] = useState<{ then: () => void } | null>(null);
+  const unlockedRef = useRef(false);
   const unseenStatus = useMemo(() => e.statusGroups().recent.length, [e.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const [jump, setJump] = useState<string | undefined>();
 
   useEffect(() => {
-    e.onNotify = (n) => notify(e, n, () => setActive(n.convId));
+    e.onNotify = (n) => notify(e, n, () => openRef.current(n.convId));
     callsFor(e).onIncoming = (c) => {
-      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-        const nt = new Notification(e.settings.notificationPreview ? e.nameOf(c.peer) : 'Nexora', { body: c.video ? 'Gelen görüntülü arama' : 'Gelen sesli arama', tag: `call-${c.id}`, requireInteraction: true, icon: '/icon-192.png' });
-        nt.onclick = () => { window.focus(); nt.close(); };
-      }
+      if (document.hidden && e.settings.notifications) void showNotification(e.settings.notificationPreview ? e.nameOf(c.peer) : 'Nexora', { body: c.video ? 'Gelen görüntülü arama' : 'Gelen sesli arama', tag: 'nx-call', renotify: true, requireInteraction: true, vibrate: [300, 200, 300, 200, 300] });
     };
-    const vis = () => e.onVisible();
+    const vis = () => {
+      e.onVisible();
+      if (document.hidden) { if (unlockedRef.current) { unlockedRef.current = false; setView((v) => (v === 'locked' ? 'chats' : v)); setActive((a) => (a && e.convs.get(a)?.locked ? null : a)); } }
+      else void clearNotifications();
+    };
+    // Bildirime dokununca ilgili sohbeti aç
+    const sw = (m: MessageEvent) => { if (m.data?.t === 'open' && e.convs.has(m.data.convId)) openRef.current(m.data.convId); };
+    navigator.serviceWorker?.addEventListener('message', sw);
+    void clearNotifications(); void syncPush(e).catch(() => {});
     document.addEventListener('visibilitychange', vis); window.addEventListener('focus', vis);
-    return () => { e.onNotify = undefined; document.removeEventListener('visibilitychange', vis); window.removeEventListener('focus', vis); };
+    return () => { navigator.serviceWorker?.removeEventListener('message', sw); e.onNotify = undefined; document.removeEventListener('visibilitychange', vis); window.removeEventListener('focus', vis); };
   }, [e]);
   useEffect(() => { void e.openConv(active); }, [e, active]);
-  // Mobilde donanım/jest "geri" sohbeti kapatsın; masaüstünde geçmişe dokunma
+  useBack(view !== 'chats', () => setView('chats'));
+  useBack(!!active, () => setActive(null));
+  const back = () => setActive(null);
+  useEffect(() => { if (view === 'requests' && active && e.convs.has(active) && !e.convs.get(active)!.request) setView('chats'); }, [e.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const open = (id: ConvId, msgId?: string) => {
+    if (e.convs.get(id)?.locked && !unlockedRef.current) return setAsk({ then: () => { setJump(msgId); setActive(id); } });
+    setJump(msgId); setActive(id);
+  };
+  const openRef = useRef(open); openRef.current = open;
+  const showLocked = () => (unlockedRef.current ? setView('locked') : setAsk({ then: () => setView('locked') }));
+  // Profil bağlantısı (/u/kullanici) ve uygulama kısayolları (?go=)
   useEffect(() => {
-    if (!active || !isNarrow()) return;
-    history.pushState({ nx: 1 }, '');
-    const onPop = () => setActive(null);
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, [active]);
-  const back = () => (isNarrow() && history.state?.nx ? history.back() : setActive(null));
-  const open = (id: ConvId, msgId?: string) => { setJump(msgId); setActive(id); };
+    const u = /^\/u\/([a-z0-9_.]{3,32})$/i.exec(location.pathname)?.[1], go = new URLSearchParams(location.search).get('go');
+    if (location.pathname !== '/' || location.search) history.replaceState(history.state, '', '/');
+    if (go === 'new') setPanel('new'); if (go === 'status' && !e.settings.hideStatus) setView('status');
+    if (!u) return;
+    const go2 = () => void (u.toLowerCase() === e.account.username ? e.openSelfChat() : e.startDirect(u)).then((id) => openRef.current(id)).catch((x) => toast(x.status === 404 ? `@${u} bulunamadı` : x.message, 'error'));
+    if (e.connection === 'online') return go2();
+    const off = e.subscribe(() => { if (e.connection === 'online') { off(); go2(); } }); return () => { off(); };
+  }, [e]);
 
   return (
     <div className="app-h flex overflow-hidden bg-night">
       <aside className={`${active ? "hidden md:flex" : "flex"} relative safe-top w-full flex-col border-r border-line bg-panel md:w-[380px] lg:w-[420px]`}>
         <div className="relative flex min-h-0 flex-1 flex-col">
-          {view === 'archived' ? <ArchiveList active={active} onOpen={open} onBack={() => setView('chats')} />
+          {view === 'requests' ? <SimpleList title="Mesaj istekleri" hint="Tanımadığınız kişilerden gelenler. Kabul edene kadar mesajlarını gördüğünüzü bilmezler ve sizi arayamazlar." empty="Bekleyen istek yok." pick={(c) => !!c.request} active={active} onOpen={open} onBack={() => setView('chats')} />
+            : view === 'locked' ? <SimpleList title="Kilitli sohbetler" hint="Uygulamadan çıkınca yeniden kilitlenir." empty="Kilitli sohbet yok. Bir sohbeti menüsünden kilitleyebilirsiniz." pick={(c) => !!c.locked && !c.request} active={active} onOpen={open} onBack={() => setView('chats')} menu />
+            : view === 'archived' ? <ArchiveList active={active} onOpen={open} onBack={() => setView('chats')} />
             : view === 'status' ? <StatusList onBack={() => setView('chats')} />
             : view === 'starred' ? <StarredList onBack={() => setView('chats')} onOpen={open} />
-            : <Sidebar active={active} onOpen={open} onSettings={() => setPanel('settings')} onNew={() => setPanel('new')} onGroup={() => setPanel('group')} onLock={onLock} onArchived={() => setView('archived')} onStatus={() => setView('status')} statusDot={unseenStatus > 0} onStarred={() => setView('starred')} />}
+            : <Sidebar active={active} onOpen={open} onSettings={() => setPanel('settings')} onNew={() => setPanel('new')} onGroup={() => setPanel('group')} onLock={onLock} onArchived={() => setView('archived')} onStatus={() => setView('status')} statusDot={unseenStatus > 0} onStarred={() => setView('starred')} onRequests={() => setView('requests')} onLocked={showLocked} />}
         </div>
-        <nav className="safe-bottom flex shrink-0 border-t border-line bg-panel md:hidden" aria-label="Bölümler">
+        <nav className="safe-bottom flex shrink-0 border-t border-line bg-panel md:hidden" aria-label="Bölümler" hidden={e.settings.hideStatus}>
           {([['chats', 'Sohbetler', IcChat], ['status', 'Durum', IcStatus]] as const).map(([k, l, Icon]) => {
-            const on = view === k || (k === 'chats' && (view === 'archived' || view === 'starred'));
-            const badge = k === 'chats' ? [...e.convs.values()].filter((c) => c.unread > 0 && !c.archived).length : 0;
+            const on = view === k || (k === 'chats' && view !== 'status');
+            const badge = k === 'chats' ? [...e.convs.values()].filter((c) => c.unread > 0 && !c.archived && !c.locked && !c.request).length : 0;
             return (
               <button key={k} className="focus-ring flex flex-1 flex-col items-center gap-1 pb-2 pt-2.5 text-[12px]" onClick={() => setView(k)} aria-current={on ? 'page' : undefined}>
                 <span className={`relative flex h-8 w-16 items-center justify-center rounded-full transition-colors ${on ? 'bg-accent/20 text-ink' : 'text-muted'}`}>
@@ -83,6 +109,7 @@ export default function Main({ onLock, onLogout }: { onLock: () => void; onLogou
       <main className={`${active ? 'flex' : 'hidden md:flex'} min-w-0 flex-1 flex-col`}>
         {active && e.convs.has(active) ? <ChatView key={active} convId={active} jumpTo={jump} onBack={back} onOpen={open} onClosed={() => setActive(null)} /> : <Empty />}
       </main>
+      {ask && <PasscodeDialog title="Kilitli sohbetler" hint="Devam etmek için Nexora parolanızı girin." onOk={() => { unlockedRef.current = true; const t = ask.then; setAsk(null); t(); }} onClose={() => setAsk(null)} />}
       <Toaster />
       <CallScreen />
       {panel === 'new' && <NewChat onClose={() => setPanel(null)} onOpen={(id) => { setPanel(null); open(id); }} onGroup={() => setPanel('group')} />}
@@ -105,16 +132,17 @@ function Empty() {
 
 function useTitle() {
   const e = useEngine();
-  return (c: Conversation) => (c.type === 'group' ? c.name ?? 'Grup' : e.contacts.get(c.peer!)?.displayName ?? (c.peer ? 'Kişi' : ''));
+  return (c: Conversation) => e.titleOf(c);
 }
 
-function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchived, onStatus, statusDot, onStarred }: { active: ConvId | null; onOpen: (id: ConvId, msg?: string) => void; onSettings: () => void; onNew: () => void; onGroup: () => void; onLock: () => void; onArchived: () => void; onStatus: () => void; statusDot: boolean; onStarred: () => void }) {
+function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchived, onStatus, statusDot, onStarred, onRequests, onLocked }: { active: ConvId | null; onOpen: (id: ConvId, msg?: string) => void; onSettings: () => void; onNew: () => void; onGroup: () => void; onLock: () => void; onArchived: () => void; onStatus: () => void; statusDot: boolean; onStarred: () => void; onRequests: () => void; onLocked: () => void }) {
   const e = useEngine();
   const titleOf = useTitle();
   const [filter, setFilter] = useState<Filter>('all');
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<Message[]>([]);
   const [menu, setMenu] = useState(false);
+  const [folders, setFolders] = useState(false);
   const [sel, setSel] = useState<Set<ConvId>>(new Set());
   const [rowMenu, setRowMenu] = useState<{ id: ConvId; rect: DOMRect } | null>(null);
   const [dlg, setDlg] = useState<null | 'mute' | 'delete'>(null);
@@ -125,8 +153,7 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
   const ids = [...sel];
   const done = () => { setSel(new Set()); setMore(false); };
   useEffect(() => { if (!selecting) return; const k = (x: KeyboardEvent) => x.key === 'Escape' && done(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [selecting]);
-  // Mobilde geri tuşu seçimi kapatsın
-  useEffect(() => { if (!selecting || !isNarrow()) return; history.pushState({ nxSel: 1 }, ''); const p = () => done(); window.addEventListener('popstate', p); return () => window.removeEventListener('popstate', p); }, [selecting]);
+  useBack(selecting, done);
 
   useEffect(() => {
     if (q.trim().length < 2) { setHits([]); return; }
@@ -135,16 +162,20 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
   }, [q, e]);
 
   const all = useMemo(() => [...e.convs.values()], [e.version]); // eslint-disable-line react-hooks/exhaustive-deps
-  const archivedList = all.filter((c) => c.archived);
+  const requests = all.filter((c) => c.request), lockedN = all.filter((c) => c.locked && !c.request).length;
+  const archivedList = all.filter((c) => c.archived && !c.locked && !c.request);
   const archivedUnread = archivedList.filter((c) => c.unread > 0).length;
+  const folder = filter.startsWith('f:') ? e.settings.folders.find((f) => f.id === filter.slice(2)) : undefined;
+  const inFolder = filter.startsWith('f:') ? new Set(folder?.convs ?? []) : null;
+  useEffect(() => { if (filter.startsWith('f:') && !folder) setFilter('all'); }, [filter, folder]);
   const list = useMemo(() => {
     const needle = q.trim().toLocaleLowerCase('tr');
     return all
-      .filter((c) => !c.archived)
-      .filter((c) => (filter === 'unread' ? c.unread > 0 || !!c.markedUnread : filter === 'groups' ? c.type === 'group' : true))
+      .filter((c) => !c.request && !c.locked && (!c.archived || (filter.startsWith('f:') && inFolder?.has(c.id))))
+      .filter((c) => (filter === 'unread' ? c.unread > 0 || !!c.markedUnread : filter === 'groups' ? c.type === 'group' : inFolder ? inFolder.has(c.id) : true))
       .filter((c) => !needle || titleOf(c).toLocaleLowerCase('tr').includes(needle) || (c.type === 'direct' && !!e.contacts.get(c.peer!)?.username.includes(needle)))
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs);
-  }, [all, filter, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [all, filter, q, folder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const parent = useRef<HTMLDivElement>(null);
   const v = useVirtualizer({ count: list.length, getScrollElement: () => parent.current, estimateSize: () => 72, overscan: 10 });
@@ -182,7 +213,7 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
       <header className="flex h-[60px] shrink-0 items-center justify-between gap-2 pl-5 pr-2.5">
         <h1 className="text-[22px] font-semibold tracking-[-0.01em]">Sohbetler</h1>
         <div className="flex items-center">
-          <button className="icon-btn relative hidden md:inline-flex" onClick={onStatus} aria-label="Durum" title="Durum"><IcStatus />{statusDot && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent" />}</button>
+          <button className={`icon-btn relative hidden ${e.settings.hideStatus ? '' : 'md:inline-flex'}`} onClick={onStatus} aria-label="Durum" title="Durum"><IcStatus />{statusDot && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent" />}</button>
           <button className="icon-btn hidden md:inline-flex" onClick={onNew} aria-label="Yeni sohbet" title="Yeni sohbet"><IcEdit /></button>
           <div className="relative">
             <button className="icon-btn" onClick={() => setMenu(!menu)} aria-label="Menü" aria-expanded={menu}><IcMore /></button>
@@ -191,6 +222,8 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
                 <div className="fixed inset-0 z-20" onClick={() => setMenu(false)} />
                 <div className="anim-pop absolute right-0 top-11 z-30 w-56 overflow-hidden rounded-xl bg-card py-1.5 shadow-[0_10px_40px_rgba(0,0,0,0.5)]" onClick={() => setMenu(false)} role="menu">
                   <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={onGroup}><IcGroup size={19} className="text-muted" /> Yeni grup</button>
+                  <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.openSelfChat().then((id) => onOpen(id)).catch(toastError)}><IcEdit size={19} className="text-muted" /> Kendime notlar</button>
+                  <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={onLocked}><IcLock size={19} className="text-muted" /> Kilitli sohbetler{lockedN > 0 && <span className="ml-auto text-xs text-faint tabular">{lockedN}</span>}</button>
                   <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={onArchived}><IcArchive size={19} className="text-muted" /> Arşivlenmiş</button>
                   <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={onStarred}><IcStar size={19} className="text-muted" /> Yıldızlı mesajlar</button>
                   <button role="menuitem" className="row-btn gap-3 py-2.5 text-[15px]" onClick={() => void e.markAllRead()}><IcCheck2 size={19} className="text-muted" /> Tümünü okundu say</button>
@@ -210,15 +243,25 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
           {q && <button className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-faint hover:text-ink" onClick={() => setQ('')} aria-label="Aramayı temizle"><IcClose size={15} /></button>}
         </label>
         {!q && (
-          <div className="mt-2.5 flex gap-2 text-[13px]" role="tablist">
-            {([['all', 'Tümü'], ['unread', 'Okunmamış'], ['groups', 'Gruplar']] as const).map(([k, l]) => (
+          <div className="no-bar mt-2.5 flex gap-2 overflow-x-auto text-[13px]" role="tablist">
+            {[['all', 'Tümü'], ['unread', 'Okunmamış'], ['groups', 'Gruplar'], ...e.settings.folders.map((f) => [`f:${f.id}`, f.name])].map(([k, l]) => (
               <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
-                className={`focus-ring rounded-full px-3.5 py-1.5 font-medium transition-colors ${filter === k ? 'bg-accent/15 text-accent' : 'bg-card/70 text-muted hover:bg-card hover:text-ink'}`}>{l}</button>
+                className={`focus-ring shrink-0 rounded-full px-3.5 py-1.5 font-medium transition-colors ${filter === k ? 'bg-accent/15 text-accent' : 'bg-card/70 text-muted hover:bg-card hover:text-ink'}`}>{l}</button>
             ))}
+            <button className="focus-ring flex shrink-0 items-center rounded-full bg-card/70 px-2.5 text-muted hover:text-ink" onClick={() => setFolders(true)} aria-label="Klasörleri düzenle"><IcPlus size={16} /></button>
           </div>
         )}
       </div>
+      {folders && <FolderDialog onClose={() => setFolders(false)} />}
       <div ref={parent} className="relative flex-1 overflow-y-auto overscroll-contain">
+        {!q && <PushPrompt />}
+        {!q && requests.length > 0 && (
+          <button className="row-btn gap-4 py-3" onClick={onRequests}>
+            <span className="flex w-[49px] justify-center text-accent"><IcShield size={20} /></span>
+            <span className="flex-1 text-[16px]">Mesaj istekleri</span>
+            <span className="min-w-[20px] rounded-full bg-accent px-1.5 text-center text-[12px] font-semibold leading-5 text-night tabular">{requests.length}</span>
+          </button>
+        )}
         {showArchiveRow && (
           <button className="row-btn gap-4 py-3" onClick={onArchived}>
             <span className="flex w-[49px] justify-center text-accent"><IcArchive size={20} /></span>
@@ -255,10 +298,42 @@ function Sidebar({ active, onOpen, onSettings, onNew, onGroup, onLock, onArchive
   );
 }
 
+/** Bildirim izni: kullanıcı dokunuşuyla istenir (tarayıcı kuralı) */
+function PushPrompt() {
+  const e = useEngine();
+  const [perm, setPerm] = useState(pushSupported() ? Notification.permission : 'granted');
+  if (perm !== 'default' || e.settings.pushPromptDismissed || !e.settings.notifications) return null;
+  const allow = async () => { const p = await Notification.requestPermission(); setPerm(p); if (p === 'granted') { await syncPush(e); toast('Bildirimler açıldı'); } };
+  return (
+    <div className="mx-3 mb-2 rounded-xl bg-card/70 p-3.5">
+      <p className="text-[14.5px] font-medium">Mesajları kaçırmayın</p>
+      <p className="mt-0.5 text-[13px] leading-relaxed text-muted">Uygulama kapalıyken de haber verelim. Bildirim servisine mesajın içeriği veya kimden geldiği gönderilmez.</p>
+      <div className="mt-2.5 flex gap-2"><button className="btn-primary px-4 py-2 text-[14px]" onClick={() => void allow().catch(toastError)}>Bildirimleri aç</button><button className="btn-ghost px-4 py-2 text-[14px] text-muted" onClick={() => void e.updateSettings({ pushPromptDismissed: true })}>Şimdi değil</button></div>
+    </div>
+  );
+}
+
+function SimpleList({ title, hint, empty, pick, active, onOpen, onBack, menu }: { title: string; hint: string; empty: string; pick: (c: Conversation) => boolean; active: ConvId | null; onOpen: (id: ConvId) => void; onBack: () => void; menu?: boolean }) {
+  const e = useEngine();
+  const [rowMenu, setRowMenu] = useState<{ id: ConvId; rect: DOMRect } | null>(null);
+  const list = [...e.convs.values()].filter(pick).sort((a, b) => b.lastTs - a.lastTs);
+  return (
+    <>
+      <header className="flex h-[60px] shrink-0 items-center gap-3 px-2.5"><button className="icon-btn" onClick={onBack} aria-label="Geri"><IcBack /></button><h1 className="text-[19px] font-medium">{title}</h1></header>
+      <p className="px-6 pb-3 text-center text-xs leading-relaxed text-faint">{hint}</p>
+      <div className="flex-1 overflow-y-auto">
+        {list.map((c) => <ConvRow key={c.id} c={c} title={e.titleOf(c)} active={active === c.id} onClick={() => onOpen(c.id)} onMenu={menu ? (rect) => setRowMenu({ id: c.id, rect }) : undefined} onLongPress={menu ? () => {} : undefined} />)}
+        {rowMenu && <ConvMenu convId={rowMenu.id} rect={rowMenu.rect} onClose={() => setRowMenu(null)} />}
+        {!list.length && <p className="px-8 py-10 text-center text-sm text-muted">{empty}</p>}
+      </div>
+    </>
+  );
+}
+
 function ArchiveList({ active, onOpen, onBack }: { active: ConvId | null; onOpen: (id: ConvId) => void; onBack: () => void }) {
   const e = useEngine();
   const titleOf = useTitle();
-  const list = [...e.convs.values()].filter((c) => c.archived).sort((a, b) => b.lastTs - a.lastTs);
+  const list = [...e.convs.values()].filter((c) => c.archived && !c.locked && !c.request).sort((a, b) => b.lastTs - a.lastTs);
   const [rowMenu, setRowMenu] = useState<{ id: ConvId; rect: DOMRect } | null>(null);
   const acts = useConvActions();
   return (
@@ -364,6 +439,7 @@ function ConvRow({ c, title, active, onClick, selected, selecting, onLongPress, 
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-faint">
               {muted && <IcMute size={15} />}
+              {c.mentioned && c.unread > 0 && <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[12px] font-bold text-night" aria-label="sizden bahsedildi">@</span>}
               {c.pinned && !unread && <IcPin size={15} />}
               {c.unread > 0 ? <span className={`min-w-[20px] rounded-full px-1.5 text-center text-[12px] font-semibold leading-5 tabular ${muted ? 'bg-faint text-night' : 'bg-accent text-night'}`}>{c.unread > 999 ? '999+' : c.unread}</span>
                 : c.markedUnread ? <span className={`h-[11px] w-[11px] rounded-full ${muted ? 'bg-faint' : 'bg-accent'}`} aria-label="okunmadı olarak işaretli" /> : null}

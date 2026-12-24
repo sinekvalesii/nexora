@@ -3,11 +3,11 @@ import { Wordmark } from '../components/Logo';
 import { ErrorText } from '../components/Modal';
 import { IcLock } from '../components/icons';
 
-export function LockScreen({ onUnlock, onWipe, error, expired }: { onUnlock: (p: string) => Promise<void>; onWipe: () => Promise<void>; error?: string; expired?: boolean }) {
-  const [pass, setPass] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [confirmWipe, setConfirmWipe] = useState(false);
+export function LockScreen({ onUnlock, onWipe, error, expired }: { onUnlock: (p: string, stay: boolean) => Promise<void>; onWipe: () => Promise<void>; error?: string; expired?: boolean }) {
+  const [pass, setPass] = useState(''); const [stay, setStay] = useState(false); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [confirmWipe, setConfirmWipe] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(''); setBusy(true);
-    try { await onUnlock(pass); } catch (x: any) { setErr(x.message); } finally { setBusy(false); setPass(''); }
+    try { await onUnlock(pass, stay); } catch (x: any) { setErr(x.message); } finally { setBusy(false); setPass(''); }
   };
   return (
     <div className="safe-top flex min-h-full items-center justify-center p-4">
@@ -20,6 +20,7 @@ export function LockScreen({ onUnlock, onWipe, error, expired }: { onUnlock: (p:
           {!expired && (
             <form onSubmit={submit} className="space-y-4">
               <input className="input" type="password" autoFocus autoComplete="current-password" aria-label="Parola" value={pass} onChange={(e) => setPass(e.target.value)} required />
+              <label className="flex cursor-pointer items-start gap-3 text-[14px]"><input type="checkbox" className="mt-0.5 h-[18px] w-[18px] accent-[#22C55E]" checked={stay} onChange={(e) => setStay(e.target.checked)} /><span>Bu cihazda açık kal<span className="block text-xs text-muted">Parola tekrar sorulmaz. Telefonunuzun kilidini açabilen biri mesajlarınızı görebilir.</span></span></label>
               <ErrorText>{err}</ErrorText>
               <button className="btn-primary w-full" disabled={busy}>{busy ? 'Açılıyor…' : 'Kilidi aç'}</button>
             </form>

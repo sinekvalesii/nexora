@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useEngine } from '../useEngine';
 import type { ConvId } from '../../core/types';
 import { Modal } from './Modal';
-import { IcArchive, IcBlock, IcLogout, IcMute, IcPin, IcTrash, IcCheck2, IcBell } from './icons';
+import { IcArchive, IcBlock, IcLogout, IcMute, IcPin, IcTrash, IcCheck2, IcBell, IcLock } from './icons';
 import { toast, toastError } from '../toast';
 
 export const MUTE_OPTIONS: [string, number | undefined][] = [['8 saat', 8 * 3600_000], ['1 hafta', 7 * 86400_000], ['Her zaman', undefined]];
@@ -19,6 +19,7 @@ export function useConvActions() {
       on ? () => all(ids, (id) => e.setConvFlags(id, { archived: false })) : undefined),
     pin: (ids: ConvId[], on: boolean) => run(() => all(ids, (id) => e.setConvFlags(id, { pinned: on })), on ? 'Sabitlendi' : 'Sabitleme kaldırıldı'),
     mute: (ids: ConvId[], ms: number | undefined) => run(() => all(ids, (id) => e.setConvFlags(id, { muted: true, mutedUntil: ms ? Date.now() + ms : undefined })), 'Bildirimler sessize alındı'),
+    lock: (id: ConvId, on: boolean) => run(() => e.setConvFlags(id, { locked: on }), on ? 'Sohbet kilitlendi' : 'Sohbet kilidi kaldırıldı'),
     unmute: (ids: ConvId[]) => run(() => all(ids, (id) => e.setConvFlags(id, { muted: false })), 'Bildirimler açıldı'),
     toggleRead: (ids: ConvId[]) => run(() => all(ids, (id) => e.toggleRead(id))),
     clear: (id: ConvId) => run(() => e.clearConv(id), 'Sohbet temizlendi'),
@@ -59,7 +60,7 @@ export function ConvMenu({ convId, rect, onClose, onSelect }: { convId: ConvId; 
   if (!c) return null;
   const unread = c.unread > 0 || c.markedUnread;
   const muted = e.isMuted(c);
-  const W = 240, H = 340;
+  const W = 240, H = 390;
   const top = rect.bottom + H < window.innerHeight ? rect.top + rect.height / 2 : Math.max(8, rect.bottom - H);
   const left = Math.min(window.innerWidth - W - 8, Math.max(8, rect.right - W - 12));
   const it = 'row-btn gap-3.5 px-4 py-2.5 text-[15px]';
@@ -74,9 +75,10 @@ export function ConvMenu({ convId, rect, onClose, onSelect }: { convId: ConvId; 
         {muted ? <button role="menuitem" className={it} onClick={close(() => a.unmute([convId]))}><IcBell size={19} className="text-muted" /> Bildirimleri aç</button>
           : <button role="menuitem" className={it} onClick={() => setDlg('mute')}><IcMute size={19} className="text-muted" /> Bildirimleri sessize al</button>}
         <button role="menuitem" className={it} onClick={close(() => a.toggleRead([convId]))}><IcCheck2 size={19} className="text-muted" /> {unread ? 'Okundu olarak işaretle' : 'Okunmadı olarak işaretle'}</button>
+        <button role="menuitem" className={it} onClick={close(() => a.lock(convId, !c.locked))}><IcLock size={19} className="text-muted" /> {c.locked ? 'Kilidi kaldır' : 'Sohbeti kilitle'}</button>
         {onSelect && <button role="menuitem" className={it} onClick={close(onSelect)}><span className="flex h-[19px] w-[19px] items-center justify-center rounded border-[1.8px] border-muted" /> Seç</button>}
         <div className="my-1 border-t border-line" />
-        {c.type === 'direct' && c.peer && !e.blocked.has(c.peer) && <button role="menuitem" className={`${it} text-danger`} onClick={close(() => a.block(c.peer!))}><IcBlock size={19} /> Engelle</button>}
+        {c.type === 'direct' && c.peer && !e.isSelf(c) && !e.blocked.has(c.peer) && <button role="menuitem" className={`${it} text-danger`} onClick={close(() => a.block(c.peer!))}><IcBlock size={19} /> Engelle</button>}
         {c.type === 'group' && !c.left && <button role="menuitem" className={`${it} text-danger`} onClick={close(() => a.leave(convId))}><IcLogout size={19} /> Gruptan çık</button>}
         <button role="menuitem" className={`${it} text-danger`} onClick={close(() => a.clear(convId))}><IcTrash size={19} /> Sohbeti temizle</button>
         <button role="menuitem" className={`${it} text-danger`} onClick={() => setDlg('delete')}><IcTrash size={19} /> Sohbeti sil</button>

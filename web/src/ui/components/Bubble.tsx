@@ -3,14 +3,10 @@ import { useEngine } from '../useEngine';
 import type { Attachment, Message } from '../../core/types';
 import { bytes, duration, time } from '../format';
 import { Ticks } from './Ticks';
+import { RichText } from './RichText';
+import { PollView } from './Poll';
 import { IcBlock, IcDownload, IcFile, IcForward, IcPause, IcPlay, IcReply, IcTimer, IcClock } from './icons';
 
-const URL_RE = /(https?:\/\/[^\s<]+[^\s<.,:;"')\]])/g;
-/** Metin hiçbir zaman HTML olarak yorumlanmaz; yalnızca http(s) bağlantıları <a> olur. */
-function RichText({ text }: { text: string }) {
-  const parts = text.split(URL_RE);
-  return <>{parts.map((p, i) => (i % 2 === 1 ? <a key={i} href={p} target="_blank" rel="noopener noreferrer nofollow" className="break-all text-read hover:underline" onClick={(e) => e.stopPropagation()}>{p}</a> : <span key={i}>{p}</span>))}</>;
-}
 const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u;
 const AUTHOR_COLORS = ['#34D399', '#60A5FA', '#F472B6', '#FBBF24', '#A78BFA', '#F87171', '#2DD4BF', '#FB923C'];
 export const authorColor = (id: string) => { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0; return AUTHOR_COLORS[Math.abs(h) % AUTHOR_COLORS.length]; };
@@ -30,6 +26,7 @@ function useBlobUrl(a: Attachment | undefined, enabled: boolean) {
 function Meta({ m, mine, overlay }: { m: Message; mine: boolean; overlay?: boolean }) {
   return (
     <span className={`flex items-center gap-1 whitespace-nowrap text-[11px] leading-none tabular ${overlay ? 'rounded-full bg-black/45 px-1.5 py-1 text-white/90' : 'text-ink/55'}`}>
+      {m.silent && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-label="sessiz"><path d="M18 9a6 6 0 0 0-9-5M6 9c0 6-2 7-2 7h12M4 3l17 17" /></svg>}
       {m.expiresIn ? <IcTimer size={11} aria-label="kaybolan mesaj" /> : null}
       {m.starred && <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-label="yıldızlı"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z" /></svg>}
       {m.edited && !m.deleted && <span>düzenlendi</span>}
@@ -39,15 +36,17 @@ function Meta({ m, mine, overlay }: { m: Message; mine: boolean; overlay?: boole
   );
 }
 
-function ImageAtt({ a, onView, single }: { a: Attachment; onView: (url: string) => void; single: boolean }) {
-  const { url, err } = useBlobUrl(a, true);
+function ImageAtt({ a, onView, single, hold }: { a: Attachment; onView: (url: string) => void; single: boolean; hold?: boolean }) {
+  const [go, setGo] = useState(!hold);
+  const { url, err } = useBlobUrl(a, go);
   const ratio = a.width && a.height ? a.height / a.width : 0.75;
   return (
     <button className="focus-ring relative block w-[min(330px,68vw)] overflow-hidden rounded-[6px] bg-black/30" style={{ aspectRatio: `1 / ${Math.min(1.35, Math.max(0.45, ratio))}` }}
-      onClick={(ev) => { ev.stopPropagation(); if (url) onView(url); }} aria-label="Fotoğrafı aç">
+      onClick={(ev) => { ev.stopPropagation(); if (url) onView(url); else setGo(true); }} aria-label="Fotoğrafı aç">
       {a.thumb && <img src={a.thumb} alt="" className={`absolute inset-0 h-full w-full scale-110 object-cover blur-lg transition-opacity duration-300 ${url ? 'opacity-0' : 'opacity-100'}`} />}
       {url && <img src={url} alt="" decoding="async" className="anim-fade absolute inset-0 h-full w-full object-cover" />}
-      {!url && !err && <span className="absolute inset-0 m-auto h-9 w-9 animate-spin rounded-full border-2 border-white/25 border-t-white/80" />}
+      {!go && <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-[13px]">Göstermek için dokunun</span>}
+      {go && !url && !err && <span className="absolute inset-0 m-auto h-9 w-9 animate-spin rounded-full border-2 border-white/25 border-t-white/80" />}
       {err && <span className="absolute inset-0 flex items-center justify-center p-3 text-xs text-danger">{err}</span>}
       {single && <span className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/45 to-transparent" />}
     </button>
@@ -79,6 +78,13 @@ function AudioAtt({ a, mine }: { a: Attachment; mine: boolean }) {
   const bars = a.waveform?.length ? a.waveform : Array.from({ length: 40 }, (_, i) => 6 + ((a.mediaId.charCodeAt(i % a.mediaId.length) * (i + 3)) % 18));
   const max = Math.max(...bars, 1);
   const progress = total ? Math.min(1, pos / total) : 0;
+  // Art arda gelen sesli mesajlar sırayla çalar; biri başlayınca diğerleri durur
+  useEffect(() => {
+    const h = (x: Event) => { const id = (x as CustomEvent).detail; const el = audio.current; if (!el) return; if (id === a.mediaId) void el.play().catch(() => {}); };
+    const p = (x: Event) => { if ((x as CustomEvent).detail !== a.mediaId) audio.current?.pause(); };
+    window.addEventListener('nx-audio-play', h); window.addEventListener('nx-audio-started', p);
+    return () => { window.removeEventListener('nx-audio-play', h); window.removeEventListener('nx-audio-started', p); };
+  }, [a.mediaId]);
   const toggle = (ev: React.MouseEvent) => { ev.stopPropagation(); const el = audio.current; if (!el) return; if (el.paused) void el.play(); else el.pause(); };
   const seek = (ev: React.MouseEvent<HTMLDivElement>) => {
     ev.stopPropagation(); const el = audio.current; if (!el || !total) return;
@@ -98,7 +104,7 @@ function AudioAtt({ a, mine }: { a: Attachment; mine: boolean }) {
           {playing && <button className="rounded-full bg-white/12 px-1.5 font-semibold" onClick={(ev) => { ev.stopPropagation(); const n = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1; setRate(n); if (audio.current) audio.current.playbackRate = n; }}>{rate}×</button>}
         </div>
       </div>
-      {url && <audio ref={audio} src={url} preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); setPos(0); }} onTimeUpdate={(ev) => setPos(ev.currentTarget.currentTime)} />}
+      {url && <audio ref={audio} src={url} preload="metadata" onPlay={() => { setPlaying(true); window.dispatchEvent(new CustomEvent('nx-audio-started', { detail: a.mediaId })); }} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); setPos(0); window.dispatchEvent(new CustomEvent('nx-audio-ended', { detail: a.mediaId })); }} onTimeUpdate={(ev) => setPos(ev.currentTarget.currentTime)} />}
     </div>
   );
 }
@@ -126,11 +132,11 @@ function FileAtt({ a }: { a: Attachment }) {
 }
 
 export interface BubbleProps {
-  m: Message; mine: boolean; author: string; showAuthor: boolean; first: boolean; last: boolean; highlight?: boolean; isGroup: boolean;
+  m: Message; mine: boolean; author: string; showAuthor: boolean; first: boolean; last: boolean; highlight?: boolean; isGroup: boolean; hold?: boolean; selecting?: boolean; selected?: boolean; onSelect?: (m: Message) => void;
   onMenu: (m: Message, rect: DOMRect) => void; onView: (url: string) => void; onViewOnce?: (m: Message) => void; onJump: (id: string) => void; onReply: (m: Message) => void; onQuickReact: (m: Message) => void; onRetry: (m: Message) => void;
 }
 
-export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first, last, highlight, isGroup, onMenu, onView, onViewOnce, onJump, onReply, onQuickReact, onRetry }: BubbleProps) {
+export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first, last, highlight, isGroup, hold, selecting, selected, onSelect, onMenu, onView, onViewOnce, onJump, onReply, onQuickReact, onRetry }: BubbleProps) {
   const e = useEngine();
   const ref = useRef<HTMLDivElement>(null);
   const [dx, setDx] = useState(0);
@@ -143,7 +149,7 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
 
   const atts = m.viewOnce ? [] : m.attachments ?? [];
   const media = atts.filter((a) => a.kind === 'image' || a.kind === 'video');
-  const emojiOnly = !m.deleted && !atts.length && !m.replyTo && !!m.text && EMOJI_ONLY.test(m.text.trim());
+  const emojiOnly = !m.deleted && !m.poll && !atts.length && !m.replyTo && !!m.text && EMOJI_ONLY.test(m.text.trim());
   const mediaOnly = !m.deleted && media.length > 0 && media.length === atts.length && !m.text;
   const reactions = Object.entries(m.reactions ?? {});
   const counts = reactions.reduce<Record<string, number>>((acc, [, em]) => ({ ...acc, [em]: (acc[em] ?? 0) + 1 }), {});
@@ -179,6 +185,7 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
   return (
     <div className={`group relative flex px-[4.5%] md:px-[7%] ${mine ? 'justify-end' : 'justify-start'} ${last ? (reactions.length ? 'mb-5' : 'mb-2') : reactions.length ? 'mb-4' : 'mb-[2px]'} ${first ? 'mt-1' : ''}`}
       data-mid={m.id}>
+      {selecting && <button className={`absolute inset-0 z-20 flex items-center pl-1 ${selected ? 'bg-accent/15' : ''}`} onClick={() => onSelect?.(m)} aria-pressed={!!selected} aria-label="Mesajı seç"><span className={`flex h-[20px] w-[20px] items-center justify-center rounded-full border-2 ${selected ? 'border-accent bg-accent text-night' : 'border-ink/50 bg-night/50'}`}>{selected && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="4"><path d="m5 12 4.5 4.5L19 7" /></svg>}</span></button>}
       {dx > 0 && <span className="absolute left-3 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-ink" style={{ opacity: Math.min(1, dx / 52), transform: `translateY(-50%) scale(${0.6 + Math.min(0.4, dx / 130)})` }}><IcReply size={16} /></span>}
       <div ref={ref}
         className={`relative max-w-[86%] select-text md:max-w-[65%] ${bg} ${radius} ${tail} ${emojiOnly ? '' : 'shadow-[0_1px_0.5px_rgba(0,0,0,0.25)]'} ${highlight ? 'outline outline-2 outline-accent/80 outline-offset-2' : ''} ${mediaOnly ? 'p-[3px]' : emojiOnly ? 'px-1' : 'px-2 pb-[5px] pt-[5px]'}`}
@@ -216,14 +223,14 @@ export const Bubble = memo(function Bubble({ m, mine, author, showAuthor, first,
           <>
             {media.length > 0 && (
               <div className={`relative grid gap-[3px] ${media.length > 1 ? 'grid-cols-2' : ''}`}>
-                {media.map((a) => (a.kind === 'image' ? <ImageAtt key={a.mediaId} a={a} onView={onView} single={media.length === 1 && !m.text} /> : <VideoAtt key={a.mediaId} a={a} />))}
+                {media.map((a) => (a.kind === 'image' ? <ImageAtt key={`${a.mediaId}${hold}`} hold={hold} a={a} onView={onView} single={media.length === 1 && !m.text} /> : <VideoAtt key={a.mediaId} a={a} />))}
                 {mediaOnly && <span className="absolute bottom-1.5 right-1.5"><Meta m={m} mine={mine} overlay /></span>}
               </div>
             )}
             {atts.filter((a) => a.kind === 'audio').map((a) => <AudioAtt key={a.mediaId} a={a} mine={mine} />)}
             {atts.filter((a) => a.kind === 'file').map((a) => <div key={a.mediaId} className="mb-0.5"><FileAtt a={a} /></div>)}
-            {emojiOnly ? <p className="text-[42px] leading-[1.15]">{m.text}</p>
-              : m.text ? <p className={`whitespace-pre-wrap break-words px-0.5 text-[15px] leading-[1.35] ${media.length ? 'pt-1' : ''}`}><RichText text={m.text} /><span className={`inline-block ${mine ? 'w-[74px]' : 'w-[52px]'} ${m.edited ? 'md:w-[132px]' : ''}`} /></p> : null}
+            {m.poll ? <PollView m={m} /> : emojiOnly ? <p className="text-[42px] leading-[1.15]">{m.text}</p>
+              : m.text ? <p className={`whitespace-pre-wrap break-words msg-text px-0.5 leading-[1.35] ${media.length ? 'pt-1' : ''}`}><RichText text={m.text} mentions={m.mentions} /><span className={`inline-block ${mine ? 'w-[74px]' : 'w-[52px]'} ${m.edited ? 'md:w-[132px]' : ''}`} /></p> : null}
           </>
         )}
         {!mediaOnly && (
