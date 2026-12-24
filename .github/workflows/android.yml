@@ -4,7 +4,7 @@ name: Android
 on:
   push: { paths: ['android/**', '.github/workflows/android.yml'] }
   workflow_dispatch:
-permissions: { contents: read }
+permissions: { contents: write }   # yalnızca android-build dalına imzasız paketi koymak için
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,3 +31,11 @@ jobs:
             android/app/build/outputs/bundle/release/*.aab
             badging.txt
             apksigner.jar
+      # İmzasız paketler ayrıca android-build dalına konur (tek kayıt, her derlemede üzerine yazılır)
+      - name: android-build dalını güncelle
+        if: github.ref == 'refs/heads/main'
+        run: |
+          mkdir out && cp android/app/build/outputs/apk/release/*.apk android/app/build/outputs/bundle/release/*.aab badging.txt apksigner.jar out/
+          (cd out && sha256sum * > SHA256SUMS && git init -q -b android-build && git add -A \
+            && git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Android derlemesi ${GITHUB_SHA::12}" \
+            && git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" android-build)
